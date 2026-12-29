@@ -52,6 +52,8 @@ The design follows a review of how subagent tools were used across a large set o
    run within five seconds.
 10. `Agent` starts nothing when a call holds `schedule`, `isolated` or
     `max_turns`, and names the way to do it here.
+11. Of two role files with one name, the later place wins: packaged, user,
+    `.agents/agents`, `.pi/agents`. The last two count in a trusted project.
 
 ## Plan
 

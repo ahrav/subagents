@@ -82,6 +82,15 @@ await run("Agent refuses what it cannot do, starts nothing, and names the way", 
   assert.equal(s.requests(1).length, 1);
 });
 
+await run("general-purpose runs on the session's model and level; a role stands in .agents/agents too", { args: ["--approve", "--thinking", "low"], files: { ".agents/agents/shared.md": "---\ndescription: shared\ntools: read\n---\nGo." } }, async (s) => {
+  await s.prompt(...["general-purpose", "shared"].map((subagent_type) => agent(script({ text: "ran" }), { subagent_type, run_in_background: false })), { text: "ok" });
+  await s.settled(1);
+  const [general, shared] = s.results("Agent").map((r) => r.text);
+  assert.match(general, /state="done" role="general-purpose" model="scripted\/claude-one" effort="low"/);
+  assert.doesNotMatch(general, /None of the role's models/);
+  assert.match(shared, /state="done" role="shared"/);
+});
+
 await run("the call's model and level win over the role's; a bad model fails the launch", { roles: { fixed } }, async (s) => {
   const launch = (more) => ({ name: "Agent", arguments: { description: "x", prompt: script({ text: "k" }), subagent_type: "fixed", ...more } });
   await s.prompt({ tools: [launch({}), launch({ model: "claude-two:high" }), launch({ model: "claude-two", thinking: "max" }), launch({ model: "claude" }), launch({ model: "gemini" })] }, { text: "ok" });

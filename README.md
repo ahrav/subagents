@@ -32,11 +32,13 @@ The four tools add about 4,100 characters to a session's tool text.
 | `reviewer` | Checking another's work, on another model family | GPT-6.2 Astra, Claude Opus 5.6, Claude Fable 5.2 | max |
 | `researcher` | Finding things out, with sources | Claude Fable 5.2, Claude Opus 5.6, GPT-6.2 Astra | xhigh |
 | `judge` | Deciding between options | Claude Opus 5.6, GPT-6.2 Astra, Claude Fable 5.2 | max |
+| `general-purpose` | Briefs and skills that ask for it by name. It has every tool | Your session's model | Your session's level |
 
 The first model of the list that your session can use runs. With none of them, the child runs on your session's model and
 the answer to the call says so. When `enabledModels` is set, children use those models only.
 
-A Markdown file in `~/.pi/agent/agents/` or, in a trusted project, `.pi/agents/` adds a role or replaces one:
+A Markdown file in `~/.pi/agent/agents/` or, in a trusted project, `.agents/agents/` or `.pi/agents/` adds a role or
+replaces one. The later place wins:
 
 ```markdown
 ---
