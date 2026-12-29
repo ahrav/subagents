@@ -3,6 +3,14 @@
 Subagents for [pi](https://pi.dev). A session hands a brief to a child, goes on working, and gets the child's answer as a
 message. Each child is a pi process of its own with a saved session.
 
+> **This is a niche extension.** I built it for the way I work, and its models, roles and defaults follow my own setup.
+> Most people are better served by one of these:
+>
+> - [nicobailon/pi-subagents](https://github.com/nicobailon/pi-subagents): single subagents and scripted workflows with
+>   many of them
+> - [tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents): subagents and workflows in the style of Claude
+>   Code
+
 ![The screen: subagents on the left, one run on the right with its strip of time and an opened test failure](docs/img/screen.png)
 
 This is an early version. The core works and is tested; `docs/design.md` lists what is planned.
