@@ -252,7 +252,7 @@ export default function subagents(pi: ExtensionAPI): void {
     manager.bind(pi, ctx);
     manager.onChange = show;
     if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));
-    manager.restore(ctx, event.reason === "reload");
+    manager.restore(ctx, event.reason);
     if (level === 0 && manager.problems.length && ctx.hasUI) ctx.ui.notify(`subagents:\n${manager.problems.join("\n")}`, "warning");
     show();
   });

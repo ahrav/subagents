@@ -11,7 +11,7 @@ import { type Launch, type Outcome, Pass, type Place, type Spent, type State } f
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
-import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, PARENT_ENV, ROLES_EVENT, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
+import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, ROLES_EVENT, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
@@ -241,10 +241,11 @@ export class Manager {
 
   /**
    * Reads the children this session's branch knows about, beside those that this process holds. One that was at work when its parent went ended with it, and
-   * nobody has told the session. `reloaded`: another version of this package held it until now, and the session still waits for it. Otherwise the word goes
-   * out with the user's next message.
+   * nobody has told the session. Behind a reload another version of this package held it until now, and the session still waits for it. Otherwise the word goes
+   * out with the user's next message. Behind a fork in this process, other extensions heard of the end as the former session went.
    */
-  restore(ctx: ExtensionContext, reloaded = false): void {
+  restore(ctx: ExtensionContext, reason?: string): void {
+    const reloaded = reason === "reload";
     // What this process holds of a child is newer than each record of it.
     const held = new Set(this.children.keys());
     const last = new Map<string, Saved>();
@@ -259,7 +260,7 @@ export class Manager {
       const stop = this.stopOf(child);
       if (stop !== undefined) child.stop = stop;
       const file = this.file(child);
-      this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt);
+      this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt, reason !== "fork");
       // Its last words are in its session file.
       delete child.text;
     }
@@ -289,7 +290,11 @@ export class Manager {
 
   /** What a record says of a provider's stop. A process that was killed wrote no end of its children, so the session file of such a child tells it. A file that does not read counts as a stop. */
   private stopOf(child: Saved): string | undefined {
-    if (child.stop !== undefined || !active(child)) return child.stop;
+    return child.stop !== undefined || !active(child) ? child.stop : this.stopIn(child);
+  }
+
+  /** What a child's session file says of a provider's stop. All branches of a session and its forks share that file, so it can hold a stop that a record from another branch does not name. */
+  private stopIn(child: Saved): string | undefined {
     const file = this.file(child);
     const answer = (head: string): boolean => head.startsWith('{"type":"message"') && head.includes('"role":"assistant"');
     let stop: string | undefined;
@@ -339,6 +344,16 @@ export class Manager {
       else if (child.behind?.includes(wanted)) barred.delete(child.id);
     }
     for (const { name, stop, atWork } of barred.values()) throw new StoppedBrief(name, stop, atWork);
+  }
+
+  /**
+   * Throws where a message would send a stopped request again: the session of `child` holds the stopped turn. An extension that guards stops takes such a
+   * message, but a child that finds no extensions can lack it.
+   */
+  private refuseBehindStop(child: Child): void {
+    if (!GIVEN?.alone && this.config.extensions === "all") return;
+    const stop = child.pass ? child.pass.stopped : (child.stop ?? this.stopIn(child));
+    if (stop !== undefined) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${stop}), and a message would send it again. Report the stop.`);
   }
 
   launch(request: LaunchRequest): Launched {
@@ -402,8 +417,7 @@ export class Manager {
    */
   resume(child: Child, message: string, against?: Child, asked: Partial<LaunchRequest> = {}): string[] {
     this.ready();
-    // Its session holds the stopped turn, so any message sends that again. An extension that guards stops takes such a message, but a child that finds no extensions can lack it.
-    if (child.stop !== undefined && (GIVEN?.alone || this.config.extensions !== "all")) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${child.stop}), and a message would send it again. Report the stop.`);
+    this.refuseBehindStop(child);
     if (!this.file(child)) throw new Error(`Nothing was sent. ${child.name} ended ahead of its first answer, so it has no session to go on in. Start a new subagent with the whole brief.`);
     if (against && against.state !== "done") throw new Error(`Nothing was sent. ${against.name} has no whole answer to hand on: it is ${against.state}.`);
     this.role(child.role);
@@ -441,6 +455,7 @@ export class Manager {
       return { became: "brief", words: `${child.name} has not started yet. The message is added to its brief.` };
     }
     if (child.pass) {
+      this.refuseBehindStop(child);
       const became = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
       if (became === "taken") return { became, words: `An extension of ${child.name}'s session took the message for itself, so its model does not get it.` };
       if (became === "read" && child.pass?.stopped === undefined) {
@@ -647,7 +662,11 @@ export class Manager {
     if (!there) return `${child.name} has no model.`;
     const ref = `${there.provider}/${there.id}`;
     try {
-      if (this.modelOf(child, ref).baseUrl === there.baseUrl) return undefined;
+      // Behind a stop or a throttle a guard in the child goes on to a model of its own order, which the user's list can lack. The child's requests go there
+      // already. So a message may too, at the provider of the model that the child was started on and while the session may use that one.
+      const listed = this.models(this.live().ctx).usable.some((m) => refOf(m) === ref);
+      const moved = ref !== child.model && !listed && refOf(this.modelOf(child)).startsWith(`${there.provider}/`) ? this.live().ctx.modelRegistry.find(there.provider, there.id) : undefined;
+      if (((moved as AnyModel | undefined) ?? this.modelOf(child, ref)).baseUrl === there.baseUrl) return undefined;
     } catch {
       return `${child.name} runs on ${ref}, and this session cannot use that model now.`;
     }
@@ -659,7 +678,7 @@ export class Manager {
    * choice that names no provider keeps to the one that the session runs on.
    */
   private models(ctx: ExtensionContext): { usable: AnyModel[]; near: boolean } {
-    const near = ctx.scopedModels.length === 0;
+    const near = process.env[NEAR_ENV] === ctx.sessionManager.getSessionId() || ctx.scopedModels.length === 0;
     return { near, usable: near ? (ctx.modelRegistry.getAvailable() as AnyModel[]) : ctx.scopedModels.map((s) => s.model as AnyModel) };
   }
 
@@ -756,11 +775,12 @@ export class Manager {
       args.push(role.promptMode === "replace" ? "--system-prompt" : "--append-system-prompt", this.roleFile(child));
     }
     // This session can be held to fewer models than the settings list, and so is a child that starts children.
-    if (ctx.scopedModels.length) args.push("--models", ctx.scopedModels.map((s) => refOf(s.model as AnyModel)).join(","));
+    const { near } = this.models(ctx);
+    if (!near) args.push("--models", ctx.scopedModels.map((s) => refOf(s.model as AnyModel)).join(","));
     // This session's word on trust, a yes or a no, is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
     if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
-    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 
@@ -768,7 +788,7 @@ export class Manager {
     return path.join(child.dir, `${child.id}.role.md`);
   }
 
-  private end(child: Child, outcome: Outcome, at = Date.now()): void {
+  private end(child: Child, outcome: Outcome, at = Date.now(), news = true): void {
     const { pass } = child;
     fs.rmSync(this.roleFile(child), { force: true });
     delete child.pass;
@@ -810,7 +830,7 @@ export class Manager {
       cost: pass?.spent.usage.cost.total ?? 0,
       ...(sessionFile === undefined ? {} : { sessionFile }),
     };
-    this.write((pi) => pi.events.emit(ENDED_EVENT, ended));
+    if (news) this.write((pi) => pi.events.emit(ENDED_EVENT, ended));
     this.deliver(child);
     child.resolveEnded?.();
     this.pump();

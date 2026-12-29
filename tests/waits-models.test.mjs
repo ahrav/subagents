@@ -177,15 +177,62 @@ await run("a message goes to a child at work only while the session may send to 
   await until(() => s.results("steer_subagent").length === 1, "the first message");
   await s.idle();
   await s.rpc({ type: "prompt", message: "/keep-models claude-one,gpt-one" });
+  await s.prompt(tell({}), { text: "ok" });
+  await until(() => s.results("steer_subagent").length === 2, "the message to the model that the child has gone on to");
+  await s.idle();
+  await s.rpc({ type: "prompt", message: "/keep-models claude-one" });
   await s.prompt(tell({}), tell({ mode: "now" }), { text: "ok" });
-  await until(() => s.results("steer_subagent").length === 3, "the refusals");
-  const [first, ...later] = s.results("steer_subagent").map((r) => r.text);
-  assert.match(first, /reads the message at its next step/);
+  await until(() => s.results("steer_subagent").length === 4, "the refusals");
+  const [first, second, ...later] = s.results("steer_subagent").map((r) => r.text);
+  for (const text of [first, second]) assert.match(text, /reads the message at its next step/);
   for (const text of later) assert.equal(text, "Nothing was sent. kid runs on scripted/claude-two, and this session cannot use that model now.");
   s.fails(2, /^Nothing was sent/);
   fs.writeFileSync(path.join(s.cwd, "go"), "");
   await until(() => s.notices().length === 1, "the result");
   assert.match(s.notices()[0], /name="kid" state="done"[^]*through/);
+});
+
+await run("a message goes to a child on a listed model also where the list has lost the one that it was started on", { extensions: { "keep.ts": KEEP, "moves.ts": MOVES }, roles: { moves: "---\ndescription: d\nmodel: gpt-one\n---\nMOVES" } }, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "until [ -e go ]; do sleep 0.1; done" }), { text: "through" }), { name: "kid", subagent_type: "moves" }), { text: "ok" });
+  await until(() => s.requests(1).length === 1, "the child's first request");
+  await s.idle();
+  await s.rpc({ type: "prompt", message: "/keep-models claude-one,claude-two" });
+  await s.prompt(call("steer_subagent", { agent_id: "kid", message: "one more thing" }), call("bash", { command: "touch go" }), { text: "ok" });
+  await until(() => s.notices().length === 1, "the result");
+  assert.match(s.results("steer_subagent")[0].text, /reads the message at its next step/);
+});
+
+await run("a message does not go to a child that does not say which model it runs on", { extensions: { "mute.ts": `export default (pi) => pi.on("tool_call", (_e, ctx) => { if (process.env.PI_SUBAGENTS_DEPTH) ctx.sessionManager.getSessionName = () => { throw new Error("made"); }; });` } }, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "until [ -e go ]; do sleep 0.1; done" }), { text: "through" }), { name: "kid" }), { text: "ok" });
+  await until(() => s.requests(1).length === 1, "the child's first request");
+  await sleep(500);
+  await s.prompt(call("steer_subagent", { agent_id: "kid", message: "one more thing" }), call("bash", { command: "touch go" }), { text: "ok" });
+  await until(() => s.notices().length === 1, "the result");
+  assert.equal(s.results("steer_subagent")[0].text, "Nothing was sent. The child does not say which model it runs on: made");
+  s.fails(1, /^Nothing was sent/);
+});
+
+await run("a session that a command of such a child starts keeps to its own list", { settings: { enabledModels: ["scripted/claude-one"] }, env: { PI_SUBAGENTS_NEAR: "0123456789abcdef" } }, async (s) => {
+  await s.prompt(agent("a brief", { model: "claude-two" }), { text: "ok" });
+  await until(() => s.results("Agent").length === 1, "the answer to the call");
+  assert.match(s.results("Agent")[0].text, /"claude-two" is unavailable here/);
+  s.fails(1, /"claude-two" is unavailable here/);
+});
+
+await run("a child of a session whose list the user emptied keeps its own children at that session's provider", { settings: { enabledModels: ["scripted/*", "second/*"] }, env: { SCRIPT_SECOND: "1" }, extensions: { "keep.ts": KEEP }, roles: { boss: "---\ndescription: delegates\ntools: bash, Agent\n---\nDelegate." } }, async (s) => {
+  await s.rpc({ type: "prompt", message: "/keep-models" });
+  await s.prompt(agent(script(agent(script({ text: "below" }), { model: "gemini-one" }), { text: "through" }), { subagent_type: "boss", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.requests(1).at(-1).last, /"gemini-one" is unavailable here/);
+  assert.equal(s.requests(2).length, 0);
+  s.fails(1, /"gemini-one" is unavailable here/);
+});
+
+await run("a child that a guard has moved to a model off the user's list, at the provider of its own, gets its brief", { settings: { enabledModels: ["scripted/claude-one", "scripted/gpt-one"] }, extensions: { "guard.ts": `export default (pi) => pi.on("session_start", async (_e, ctx) => { if (process.env.PI_SUBAGENTS_DEPTH) await pi.setModel(ctx.modelRegistry.find("scripted", "claude-two")); });` } }, async (s) => {
+  await s.prompt(agent(script({ text: "ran" }), { model: "gpt-one", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^>]* model="scripted\/claude-two"[^]*ran/);
+  assert.deepEqual(s.requests(1).map((r) => r.model), ["claude-two"]);
 });
 
 await run("a message and a child in line go out only while the user's list has the model", { config: { maxConcurrent: 1 }, extensions: { "keep.ts": KEEP } }, async (s) => {

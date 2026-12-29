@@ -110,15 +110,22 @@ function readDir(dir: string, { roles, refused, problems }: Roles, ofUser = fals
   }
   for (const name of names) {
     const file = path.join(dir, name);
+    let text = "";
     try {
-      const role = parseRole(fs.readFileSync(file, "utf8"), file);
+      text = fs.readFileSync(file, "utf8");
+      const role = parseRole(text, file);
       roles.set(role.name, { ...role, ofUser });
       refused.delete(role.name);
     } catch (error) {
-      const [role, message] = error instanceof Refused ? [error.role, error.message] : [path.basename(name, ".md"), `${file} does not read: ${(error as Error).message}`];
+      const refusal = error instanceof Refused ? error : undefined;
+      const message = refusal?.message ?? `${file} does not read: ${(error as Error).message}`;
       problems.push(message);
-      roles.delete(role);
-      refused.set(role, message);
+      // A file that does not parse can still have a line with its name.
+      const declared = /^name:[ \t]*["']?([^"'\r\n]+?)["']?[ \t]*$/m.exec(text)?.[1];
+      for (const role of refusal ? [refusal.role] : new Set([path.basename(name, ".md"), ...(declared ? [declared] : [])])) {
+        roles.delete(role);
+        refused.set(role, message);
+      }
     }
   }
 }

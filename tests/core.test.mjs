@@ -274,6 +274,21 @@ await run("a reload that brings another version of this package ends a child at 
   await s.settled(2);
 });
 
+await run("a fork while a child is at work gives one end of its pass, and tells the fork", { extensions: { "count.ts": `import * as fs from "node:fs"; export default (pi) => { if (!process.env.PI_SUBAGENTS_DEPTH) for (const name of ["begun", "ended"]) pi.events.on("subagents:" + name, (e) => fs.appendFileSync(process.env.SCRIPT_LOG + ".passes", name + " " + e.pass + "\\n")); };` } }, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
+  await until(() => s.requests(1).length === 1, "the child's first request");
+  s.ends(s.requests(1)[0].pid);
+  s.lost = ["kid 1"];
+  await s.prompt({ text: "a later turn" });
+  await s.settled(2);
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  await s.rpc({ type: "fork", entryId: messages[1].entryId });
+  await s.prompt({ text: "in the fork" });
+  await s.settled(3);
+  assert.deepEqual(s.notices().map((text) => /name="kid" state="stopped"/.test(text)), [true]);
+  assert.deepEqual(fs.readFileSync(`${s.log}.passes`, "utf8").trim().split("\n"), ["begun 1", "ended 1"]);
+});
+
 /** Holds a child's process back for a moment behind its answer. */
 const LINGER = (ms) => `export default (pi) => pi.on("session_shutdown", () => (process.env.PI_SUBAGENTS_DEPTH ? new Promise((r) => setTimeout(r, ${ms})) : undefined));`;
 
@@ -297,7 +312,7 @@ await run("a result that the session has not had yet arrives behind a message th
 await run("a pass that ends ahead of a message says so", {}, async (s) => {
   s.lost = ["kid 1"];
   const tell = (more) => call("steer_subagent", { agent_id: "kid", message: "one more thing", ...more });
-  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { delayMs: 1500, ...tell({}) }, tell({ mode: "stop" }), { text: "ok" });
+  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), call("bash", { command: "until grep -q '\"depth\":1' \"$SCRIPT_LOG\"; do sleep 0.05; done; sleep 0.5" }), tell({}), tell({ mode: "stop" }), { text: "ok" });
   await s.settled(1);
   s.ends(s.requests(1)[0].pid);
   const [first, second] = s.results("steer_subagent").map((r) => r.text);
