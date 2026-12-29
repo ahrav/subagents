@@ -29,9 +29,20 @@ export interface Role {
 const BOUNDS: ReadonlyArray<readonly [key: string, way: string]> = [
   ["disallowed_tools", "Name the tools that it may use under tools."],
   ["disallowedTools", "Name the tools that it may use under tools."],
+  ["excludeTools", "Name the tools that it may use under tools."],
   ["isolated", "Give it a short tools list."],
+  ["extensions", "Give it a short tools list."],
+  ["exclude_extensions", "Give it a short tools list."],
+  ["permission", "Give it a short tools list."],
   ["max_turns", "Put the limit into its text."],
+  ["toolBudget", "Put the limit into its text."],
 ];
+
+/** An empty value, `none`, `false` and 0 set no bound. `extensions` is a bound where it turns every extension off. */
+function binds(key: string, value: unknown): boolean {
+  const word = String(value ?? "").trim();
+  return key === "extensions" ? ["none", "false"].includes(word) : !["", "none", "false", "0"].includes(word);
+}
 
 /** Thrown for a role that must not run. Its name is then taken from the roles of the earlier places too. */
 class Refused extends Error {
@@ -52,8 +63,7 @@ export function parseRole(text: string, file: string): Role {
   const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : path.basename(file, ".md");
   if (typeof frontmatter.description !== "string" || !frontmatter.description) throw new Error(`${file}: a role needs a description`);
   if (frontmatter.enabled === false || frontmatter.enabled === "false") throw new Refused(name, `${file}: the role "${name}" is turned off by enabled: false.`);
-  // An empty value, `none`, `false` and 0 set no bound.
-  const bound = BOUNDS.find(([key]) => !["", "none", "false", "0"].includes(String(frontmatter[key] ?? "").trim()));
+  const bound = BOUNDS.find(([key]) => binds(key, frontmatter[key]));
   if (bound) throw new Refused(name, `${file}: the role "${name}" does not run, since ${bound[0]} has no effect here. ${bound[1]}`);
   const role: Role = {
     name,
