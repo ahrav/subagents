@@ -73,15 +73,30 @@ The design follows a review of how subagent tools were used across a large set o
     knows counts as a stop.
 16. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
-17. A brief goes to a provider that the call, the role file, a setting or the user's
-    own list of models names, or to the one that the session runs on. A login alone
-    chooses none.
+17. A brief goes to a provider that the call, a role file of the user, a setting or
+    the user's own list of models names, or to the one that the session runs on. A
+    login alone chooses none, and neither does a role file of the project. A child
+    is held to the session's list, and so are its own children.
 18. A child goes on as it was started. `resume` with another model or folder, or
-    with `pair`, sends nothing. So does one for a model that has left the user's list.
-19. What an extension of a child throws is named in the child's result.
+    with `pair`, sends nothing. Each message and each start asks the list of models
+    as it is then, and sends nothing for a model that has left it.
+19. What an extension of a child throws is named in the child's result, and so is a
+    process that ended badly behind a whole answer.
 20. Without a list in the settings a child loads the extensions that the session
     loads: those of its command line, and what pi finds unless `--no-extensions`
-    stands there.
+    stands there. Another program that runs pi inside has a command line of its own,
+    so there the child loads what pi finds, and the answer says so.
+21. No child starts while the settings are there and do not say which extensions it
+    may load.
+22. A brief goes out once the child has answered that its model is at the address
+    that the session has. A child whose own extensions have chosen another model by
+    then keeps their choice.
+23. A child runs the pi that runs the session.
+24. The command line of a child holds no text of a role, a call or a brief.
+25. A new child gets an id that no session in its folder has.
+26. Other extensions of the session hear of each pass, with its whole text, before it
+    starts. Each result and each notice names its children by id, since a later child
+    can take a name.
 
 ## Plan
 

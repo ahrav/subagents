@@ -2,14 +2,14 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { installLadder } from "./ladder.ts";
-import { type Child, Manager } from "./manager.ts";
+import { type Child, Manager, refTo } from "./manager.ts";
 import { Strip, describe, drawn, registerView } from "./view.ts";
 import { EFFORTS, type Effort } from "./models.ts";
-import { REPORT_KEY, depth } from "./protocol.ts";
+import { type Became, type Details, REPORT_KEY, depth } from "./protocol.ts";
 import { Waits } from "./waits.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
-const PARKED_VERSION = 1;
+const PARKED_VERSION = 2;
 const PARKED = Symbol.for("subagents.parked");
 const LOADED = Symbol.for("subagents.loaded");
 
@@ -20,6 +20,11 @@ interface Slots {
 const slots = globalThis as Slots;
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} });
+/** A result on children. Its details name each by id, since a later child can take the name. */
+const about = (value: string, children: Child[], became?: Became) => {
+  const details: Details = { children: children.map(refTo), ...(became === undefined ? {} : { became }) };
+  return { content: [{ type: "text" as const, text: value }], details };
+};
 
 /** Arguments that `Agent` tools of other packages take, each with the way to the same end here. */
 const REFUSED = {
@@ -69,11 +74,12 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
       resume: Type.Optional(Type.String({ description: "Name of a finished subagent to continue in its own session with this prompt" })),
       cwd: Type.Optional(Type.String({ description: "Working directory. Default: yours" })),
     }),
-    async execute(_id, params, signal) {
+    async execute(call, params, signal) {
       refuse(params);
       let children: Child[];
       let notes: string[] = [];
       const asked = {
+        call,
         ...(params.subagent_type === undefined ? {} : { role: params.subagent_type }),
         ...(params.name === undefined ? {} : { name: params.name }),
         ...(params.model === undefined ? {} : { model: params.model }),
@@ -91,10 +97,10 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
       }
       if (params.run_in_background === false) {
         await attend(children, signal);
-        return text([...notes, ...children.map((child) => manager.read(child))].join("\n"));
+        return about([...notes, ...children.map((child) => manager.read(child))].join("\n"), children);
       }
       const started = children.map((child) => `${child.name} ${child.state === "queued" ? "is in line behind other subagents" : "has started"} (${child.role}, ${child.model}, ${child.effort}).`);
-      return text([...started, "The result will arrive as a message.", ...notes].join("\n"));
+      return about([...started, "The result will arrive as a message.", ...notes].join("\n"), children);
     },
   });
 
@@ -108,12 +114,15 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
       message: Type.String({ description: "The message, or the reason for a stop" }),
       mode: Type.Optional(StringEnum(["next", "now", "stop"], { description: "Default next" })),
     }),
-    async execute(_id, params) {
+    async execute(call, params) {
       const child = manager.find(params.agent_id);
-      if (params.mode !== "stop") return text(await manager.steer(child, params.message, params.mode === "now"));
-      if (child.state !== "running" && child.state !== "queued") return text(`${child.name} was not at work.`);
+      if (params.mode !== "stop") {
+        const { became, words } = await manager.send(child, params.message, params.mode === "now", call);
+        return about(words, [child], became);
+      }
+      if (child.state !== "running" && child.state !== "queued") return about(`${child.name} was not at work.`, [child]);
       await manager.stop(child, params.message);
-      return text(manager.read(child));
+      return about(manager.read(child), [child], "stopped");
     },
   });
 
@@ -127,10 +136,13 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
       wait: Type.Optional(Type.Boolean({ description: "Wait until it ends" })),
     }),
     async execute(_id, params, signal) {
-      if (params.agent_id === undefined) return text(manager.list().slice(-40).map(describe).join("\n") || "No subagent has been started.");
+      if (params.agent_id === undefined) {
+        const last = manager.list().slice(-40);
+        return about(last.map(describe).join("\n") || "No subagent has been started.", last);
+      }
       const child = manager.find(params.agent_id);
       if (params.wait) await attend([child], signal);
-      return text(manager.read(child));
+      return about(manager.read(child), [child]);
     },
   });
 }
@@ -223,7 +235,7 @@ export default function subagents(pi: ExtensionAPI): void {
   registerWait(pi, waits);
   if (level === 0) registerView(pi, manager, waits, manager.config.key);
 
-  pi.on("session_start", (event, ctx) => {
+  pi.on("session_start", (_event, ctx) => {
     ui = ctx.ui;
     if (level === 0 && ctx.mode === "tui") {
       widget = new Strip(ctx.ui, () => ({
@@ -240,7 +252,7 @@ export default function subagents(pi: ExtensionAPI): void {
     manager.onChange = show;
     if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));
     manager.restore(ctx);
-    if (level === 0 && event.reason !== "reload" && manager.problems.length && ctx.hasUI) ctx.ui.notify(`subagents:\n${manager.problems.join("\n")}`, "warning");
+    if (level === 0 && manager.problems.length && ctx.hasUI) ctx.ui.notify(`subagents:\n${manager.problems.join("\n")}`, "warning");
     show();
   });
   pi.on("session_shutdown", async (event) => {

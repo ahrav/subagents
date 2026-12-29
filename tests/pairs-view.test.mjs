@@ -29,6 +29,7 @@ await run("when one of a pair is stopped, the other's answer still arrives", {},
   await until(() => s.notices().length === 2, "the quick one's answer");
   assert.match(s.notices()[1], /quick one/);
   assert.doesNotMatch(s.notices()[1], /enough/);
+  s.ends = 1;
 });
 
 await run("a challenge hands one child the other's answer", {}, async (s) => {
@@ -41,6 +42,7 @@ await run("a pair fails to start when only one family is there", { settings: { e
   await s.prompt(agent(script({ text: "k" }), { pair: true }), { text: "ok" });
   await s.settled(1);
   assert.match(s.results("Agent")[0].text, /No model outside the family anthropic/);
+  s.errors = 1;
   assert.equal(s.requests(1).length, 0);
 });
 

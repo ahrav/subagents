@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import { JsonlReader } from "./jsonl.ts";
 import { type KillTarget, finish, procTable, terminate } from "./proctree.ts";
 
@@ -24,30 +25,38 @@ export interface PiProcessOptions {
   onExit(exit: Exit): void;
 }
 
-/** Whether `script` belongs to a package that has a command `pi`. The script of another program that runs pi inside does not. */
-function isPi(script: string): boolean {
+const real = (file: string): string => {
   try {
-    let dir = dirname(realpathSync(script));
-    while (!existsSync(join(dir, "package.json")) && dir !== dirname(dir)) dir = dirname(dir);
-    return Boolean((JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { bin?: { pi?: string } }).bin?.pi);
+    return realpathSync(file);
   } catch {
-    return false;
+    return resolve(file);
   }
+};
+
+/** Whether this process is pi: a script of the pi package that runs this session, or pi's own binary. Another program can run a session inside. */
+export function isPi(): boolean {
+  const home = real(getPackageDir());
+  const script = process.argv[1];
+  return dirname(real(process.execPath)) === home || (script !== undefined && real(script).startsWith(home + sep));
 }
 
-/** Runs the same pi as this process: its entry script where that is pi's, `pi` from PATH otherwise. */
+/** The command for a child, from the pi that runs this session. Only a program that brings no Node and no pi script of its own takes `pi` from PATH. */
 export function piCommand(args: string[]): { command: string; args: string[] } {
-  const script = process.argv[1];
-  if (script && !script.startsWith("/$bunfs/") && isPi(script)) return { command: process.execPath, args: [script, ...args] };
-  if (!/^(node|bun)(\.exe)?$/.test(basename(process.execPath).toLowerCase())) return { command: process.execPath, args };
+  const home = real(getPackageDir());
+  if (dirname(real(process.execPath)) === home) return { command: process.execPath, args };
+  if (isPi()) return { command: process.execPath, args: [process.argv[1]!, ...args] };
+  try {
+    const { bin } = JSON.parse(readFileSync(join(home, "package.json"), "utf8")) as { bin?: { pi?: string } };
+    if (bin?.pi && /^(node|bun)(\.exe)?$/.test(basename(process.execPath).toLowerCase())) return { command: process.execPath, args: [join(home, bin.pi), ...args] };
+  } catch {}
   return { command: "pi", args };
 }
 
-/** What this process was told about extensions on its command line, with each file by its whole path. */
-export function extensionFlags(argv: readonly string[] = process.argv.slice(2)): { files: string[]; alone: boolean } {
+/** What a command line of pi says about extensions. A file gets its whole path, and a package keeps its name. */
+export function extensionFlags(argv: readonly string[]): { files: string[]; alone: boolean } {
   const files = argv.flatMap((word, i) => {
     const file = argv[i + 1];
-    return (word === "-e" || word === "--extension") && file !== undefined ? [existsSync(file) ? resolve(file) : file] : [];
+    return (word === "-e" || word === "--extension") && file !== undefined ? [/^(npm|git|github|https?|ssh|builtin|file):|^~/.test(file) ? file : resolve(file)] : [];
   });
   return { files, alone: argv.includes("--no-extensions") || argv.includes("-ne") };
 }

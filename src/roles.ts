@@ -25,6 +25,8 @@ export interface Role {
   file: string;
   /** True where the file lists extensions, which has no effect here. */
   lists: boolean;
+  /** True for a file of the project. Its models choose no provider: only the user does that. */
+  ofProject: boolean;
 }
 
 /** Keys by which role files of other packages bound a role, each with the way to do that here. A role never runs without its bound. */
@@ -78,6 +80,7 @@ export function parseRole(text: string, file: string): Role {
     prompt: body.trim(),
     file,
     lists: !["", "true", "all"].includes(String(frontmatter.extensions ?? "")),
+    ofProject: false,
   };
   const thinking = frontmatter.thinking;
   if (typeof thinking === "string" && thinking && thinking !== "inherit") {
@@ -97,7 +100,7 @@ export interface Roles {
   problems: string[];
 }
 
-function readDir(dir: string, { roles, refused, problems }: Roles): void {
+function readDir(dir: string, { roles, refused, problems }: Roles, ofProject = false): void {
   let names: string[];
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(".md")).sort();
@@ -108,7 +111,7 @@ function readDir(dir: string, { roles, refused, problems }: Roles): void {
     const file = path.join(dir, name);
     try {
       const role = parseRole(fs.readFileSync(file, "utf8"), file);
-      roles.set(role.name, role);
+      roles.set(role.name, { ...role, ofProject });
       refused.delete(role.name);
     } catch (error) {
       problems.push((error as Error).message);
@@ -126,6 +129,6 @@ function readDir(dir: string, { roles, refused, problems }: Roles): void {
 export function loadRoles(agentDir: string, cwd: string, trusted: boolean, fromPackages: readonly string[] = []): Roles {
   const into: Roles = { roles: new Map(), refused: new Map(), problems: [] };
   for (const dir of [PACKAGED, ...fromPackages, path.join(agentDir, "agents")]) readDir(dir, into);
-  if (trusted) for (const dir of [".agents", CONFIG_DIR_NAME]) readDir(path.join(cwd, dir, "agents"), into);
+  if (trusted) for (const dir of [".agents", CONFIG_DIR_NAME]) readDir(path.join(cwd, dir, "agents"), into, true);
   return into;
 }

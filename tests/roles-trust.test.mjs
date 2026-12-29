@@ -25,6 +25,7 @@ await run("a role with a bound that has no effect here does not run, and no othe
   assert.match(open, /state="done"/);
   for (const [i, line] of Object.values(others).entries()) assert.match(s.results("Agent")[3 + i].text, new RegExp(`does not run, since ${line.split(":")[0]} has no effect here\\.`));
   assert.equal(s.requests(1).length, 1);
+  s.errors = 2 + Object.keys(others).length;
   assert.ok(s.records.some((r) => r.method === "notify" && /turned off[^]*/.test(r.message) && /disallowed_tools/.test(r.message)), "the session's start names both files");
 });
 
@@ -45,11 +46,12 @@ await test("a child is trusted in the session's own folder, and elsewhere where 
     ...Object.fromEntries(names.map((name) => [`${name}/.pi/extensions/mark.ts`, extension(name.replace("/", "-"))])),
     "../agent/trust.json": JSON.stringify({ [path.join(dir, "work/refused")]: false, [path.join(dir, "work/listed")]: true }),
   } });
-  t.after(() => s.stop());
+  t.after(() => s.child.kill("SIGKILL"));
   await s.prompt(...[".", ...names].map((cwd) => agent(script({ text: `ran in ${cwd}` }), { cwd, ...now })), { text: "ok" });
   await s.settled(1, 40_000);
   assert.equal(s.results("Agent").filter((r) => r.text.includes('state="done"')).length, 5);
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith("ran-")).sort(), ["ran-listed", "ran-listed-below", "ran-own"]);
+  await s.stop();
 });
 
 await run("a session that refuses its folder hands the refusal on", { args: ["--no-approve"], settings: { defaultProjectTrust: "always" }, files: { ".pi/extensions/mark.ts": `import * as fs from "node:fs"; export default () => fs.writeFileSync("ran", "");` } }, async (s) => {

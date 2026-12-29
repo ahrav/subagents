@@ -1,4 +1,4 @@
-import type { Usage } from "@earendil-works/pi-ai";
+import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
 import { REPORT_KEY, addUsage, noUsage, parseReport } from "./protocol.ts";
 import { type Ended, standingStop } from "./stops.ts";
@@ -12,6 +12,10 @@ export interface Launch {
   stallMs: number;
   /** The words of a provider's stop at which the child's former pass ended. */
   stop?: string;
+  /** What the child's session is called. It goes over the pipe, since a command line can be read by every user of the host. */
+  title: string;
+  /** The child's model as this session knows it. */
+  model: Pick<Model<Api>, "provider" | "id" | "baseUrl">;
 }
 
 /** How one pass ended. `text` is the child's last answer, partial when the pass failed. */
@@ -19,6 +23,8 @@ export interface Outcome {
   state: "done" | "failed" | "stopped";
   text: string;
   error?: string;
+  /** What went wrong behind a whole answer. */
+  note?: string;
   /** The words of a provider's stop that no answer has followed. */
   stop?: string;
 }
@@ -119,6 +125,8 @@ export class Pass {
   private readonly onEnd: (outcome: Outcome) => void;
   private readonly onAnswer: () => void;
   private readonly watch: NodeJS.Timeout;
+  /** Resolves when the brief is on its way. A message that comes earlier waits for it. */
+  private readonly briefed: Promise<void>;
   private last: AssistantMessage | undefined;
   private earlierText = "";
   private outcome: Outcome | undefined;
@@ -150,7 +158,26 @@ export class Pass {
     });
     this.watch = setInterval(() => this.checkStall(launch.stallMs), Math.min(WATCH_MS, launch.stallMs));
     this.watch.unref();
-    void this.submit({ type: "prompt", message: prompt }).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
+    this.briefed = this.brief(launch, prompt);
+  }
+
+  /**
+   * Sends the brief once the child has said where its model is. An extension can put a model of the same name at another address, and the child need not
+   * load that extension. Where an extension of the child has chosen another model by now, that choice holds. Resolves when the brief is on its way, or
+   * when none goes out.
+   */
+  private async brief({ title, model }: Launch, prompt: string): Promise<void> {
+    try {
+      let there: Launch["model"] | undefined;
+      await Promise.all([this.process.request({ type: "set_session_name", name: title }), this.process.request({ type: "get_state" }, (data) => (there = (data as { model?: Launch["model"] }).model))]);
+      if (there?.provider === model.provider && there.id === model.id && there.baseUrl !== model.baseUrl)
+        return this.fail(`its brief did not go out, since ${model.provider}/${model.id} is at another address in its session than in this one. An extension of this session can have set the address`);
+      if (this.outcome) return;
+      void this.submit({ type: "prompt", message: prompt }).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
+    } catch (error) {
+      // Where the process has ended, its exit says more.
+      if (this.process.running) this.fail(`it did not accept its brief: ${(error as Error).message}`);
+    }
   }
 
   get pid(): number | undefined {
@@ -176,6 +203,7 @@ export class Pass {
     if (this.outcome) return "over";
     this.progress.unread += 1;
     this.onChange();
+    await this.briefed;
     try {
       if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" })) !== "handled") return "read";
       this.progress.unread -= 1;
@@ -188,6 +216,7 @@ export class Pass {
 
   /** Cuts the child's current step short and gives it the message at once. */
   async interrupt(message: string): Promise<"read" | "taken" | "over"> {
+    await this.briefed;
     if (this.outcome) return "over";
     this.open += 1;
     try {
@@ -365,8 +394,9 @@ export class Pass {
 
   private exit(exit: Exit): void {
     clearInterval(this.watch);
+    const how = exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`;
+    if (this.outcome?.state === "done" && exit.code !== 0) this.outcome.note = `Its answer is whole, and its process then ended with ${how}${exit.stderr ? `: ${exit.stderr.slice(-300)}` : ""}.`;
     if (!this.outcome) {
-      const how = exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`;
       this.outcome = { state: "failed", text: this.last ? textOf(this.last) || this.earlierText : "", error: `its process ended with ${how}${exit.stderr ? `: ${exit.stderr.slice(-1500)}` : ""}` };
     }
     this.onEnd({ ...this.outcome, ...(this.byProvider === undefined ? {} : { stop: this.byProvider }) });
