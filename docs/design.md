@@ -60,52 +60,52 @@ The design follows a review of how subagent tools were used across a large set o
 9. The children of a pair run on two families, and their answers arrive together.
 10. While a child or a wait is at work, the strip says so, and says whether the session goes on by itself.
 11. A frame of the screen draws the steps it shows. What tools printed is read when a step is opened.
-11. A pass fails when an extension of the child takes its message and starts no
+12. A pass fails when an extension of the child takes its message and starts no
     run within five seconds. The extension's own work counts. Where a run is at
     work already, the parent hears that the child's model does not get the message.
-12. `Agent` starts nothing when a call holds `schedule`, `isolated` or
+13. `Agent` starts nothing when a call holds `schedule`, `isolated` or
     `max_turns`, and names the way to do it here.
-13. Of two role files with one name, the later place wins: packaged, other
+14. Of two role files with one name, the later place wins: packaged, other
     packages, user, `.agents/agents`, `.pi/agents`. The last two count in a
     trusted project. A file with a bound that has no effect here takes the name away,
     and so does one that does not read or says too little. One that does not parse
     takes the name of the file away, and the one in its line `name:`.
-14. A provider's stop is the reason of a pass until an answer follows it. A fault,
+15. A provider's stop is the reason of a pass until an answer follows it. A fault,
     an abort and a message that an extension takes leave it standing.
-15. A brief behind which a stop stands does not go out again from this session, its
+16. A brief behind which a stop stands does not go out again from this session, its
     later runs or its forks, also while its child is still at work. A message to a
     child counts as a brief until an answer follows it, and messages that went out
     as one text count together too. A stop reason that nobody knows counts as a stop.
     Another branch or a fork that goes on from a point ahead of the stop knows it.
     A message to the child itself, at work or not, goes only to one that has the
     extensions that pi finds, since a guard among them takes it.
-16. A child gets the session's word on trust, a yes or a no, in the session's own
+17. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
-17. A brief goes to a provider that the call, a role file of the user, a setting or
+18. A brief goes to a provider that the call, a role file of the user, a setting or
     the user's own list of models names, or to the one that the session runs on. A
     login alone chooses none, and neither does a role file of a project or a package.
     A child gets the session's list at its start, or the word that there is none, and
     so do its own children.
-18. A child goes on as it was started. `resume` with another model or folder, or
+19. A child goes on as it was started. `resume` with another model or folder, or
     with `pair`, sends nothing. Each message and each start asks whether the session
     may send to the child's model as both are then, and otherwise sends nothing.
-19. What an extension of a child throws is named in the child's result, and so is a
+20. What an extension of a child throws is named in the child's result, and so is a
     process that ended badly behind a whole answer.
-20. Without a list in the settings a child loads the extensions that the session
+21. Without a list in the settings a child loads the extensions that the session
     loads: those of its command line, and what pi finds unless `--no-extensions`
     stands there. What the command line took from the session, a child does not get
     back: context files, skills, MCP servers, excluded tools.
-21. No child starts while it is not known which extensions it may load: the settings
+22. No child starts while it is not known which extensions it may load: the settings
     do not read, or the session runs inside another program and the settings have no
     list.
-22. A brief and a message go out once the child has answered which model it runs on
+23. A brief and a message go out once the child has answered which model it runs on
     and at which address. The session has to know that model at the same address.
-23. A child runs the pi that runs the session, and never one from PATH.
-24. The command line of a child holds no text of a role, a call or a brief, and no
+24. A child runs the pi that runs the session, and never one from PATH.
+25. The command line of a child holds no text of a role, a call or a brief, and no
     name that somebody gave.
-25. A new child gets a random id that no session in its folder, no child and no name
+26. A new child gets a random id that no session in its folder, no child and no name
     has.
-26. Other extensions of the session hear of each pass, with its whole text, before it
+27. Other extensions of the session hear of each pass, with its whole text, before it
     starts. Each result and each notice names its children by id, since a later child
     can take a name.
 
