@@ -45,7 +45,7 @@ export class Waits {
   }
 
   list(): string[] {
-    return [...this.waits.values()].map((w) => `${w.id}: ${w.request.label} (${((Date.now() - w.startedAt) / 60_000).toFixed(1)} min, ${w.runs} run(s))`);
+    return [...this.waits.values()].map((w) => `${w.id}: ${w.request.label} (${Math.round((Date.now() - w.startedAt) / 1000)}s${w.request.every === undefined ? "" : `, ${w.runs} run(s)`})`);
   }
 
   start(request: WaitRequest, ctx: ExtensionToolContext): string {

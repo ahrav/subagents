@@ -24,10 +24,11 @@ const text = (value: string) => ({ content: [{ type: "text" as const, text: valu
 function agentText(manager: Manager): string {
   const roles = [...manager.roles().roles.values()].map((r) => `- ${r.name}: ${r.description}`);
   return [
-    "Start a subagent: a separate pi session that works on one brief and returns its last message. It sees the brief alone, so put in every fact, path and limit it needs, and what to report.",
-    "By default the call returns at once and the result arrives by itself as a message; go on with other work, or end your turn. Several calls in one message run side by side.",
+    "Start a subagent: a separate session that works on one brief and returns its last message. It sees the brief alone, so give every fact, path and limit it needs, and say what to report.",
+    "The call returns at once and the result arrives by itself as a message; go on with other work, or end your turn. Several calls in one message run side by side.",
     "Set thinking by the task: max for review, verification, proofs, math, judging and a narrow research question; xhigh for building and broad research; high or lower for a quick lookup.",
-    "Subagents have few tools. Name the SKILL.md path in the brief when one should follow a skill. To only wait for a command or a time, use wait_for.",
+    "For two or more separate lookups, start one scout each, which keeps what they read out of your context. Do a single quick lookup yourself.",
+    "Name the SKILL.md path in the brief when it should follow a skill. To only wait for a command or a time, use wait_for.",
     "Roles:",
     ...roles,
   ].join("\n");
@@ -104,7 +105,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
   pi.registerTool({
     name: "get_subagent_result",
     label: "Result",
-    description: "Look at a subagent: what it is doing now, or its result. Without agent_id, list all. Results arrive by themselves, so use this to check progress, to read a result again, or with wait when nothing else can be done.",
+    description: "Look at a subagent: what it is doing now, or its result. Without agent_id, list all. Results arrive by themselves; use this to check progress, to read one again, or with wait when nothing else can be done.",
     parameters: Type.Object({
       agent_id: Type.Optional(Type.String({ description: "Name of the subagent" })),
       wait: Type.Optional(Type.Boolean({ description: "Wait until it ends" })),

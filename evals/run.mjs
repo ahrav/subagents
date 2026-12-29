@@ -141,6 +141,16 @@ const CASES = {
     const models = s.results("Agent").map((r) => /^<subagent [^>]*model="([^"]+)"/m.exec(r)?.[1] ?? /^\S+ has started \(\w+, ([^,]+),/m.exec(r)?.[1] ?? "");
     return { "reviewer": Boolean(review), "against": Boolean(review?.against), "two families": models.some((m) => /claude/.test(m)) && models.some((m) => /gpt/.test(m)), "in order": s.calls("Agent").length === 2, "no polling": polls(s) === 0 };
   },
+  async lookups(s) {
+    s.say(`Answer these about the pi package in ${path.join(root, "node_modules/@earendil-works/pi-coding-agent")}, with file and line: (1) With which exit codes does RPC mode end after SIGTERM and after SIGHUP? (2) Which draft entry types may an extension return from turn_end? (3) Which example extensions register a virtual model?`);
+    await s.done(300_000);
+    return { "right answer": [/143/, /129/, /context_edit/, /jev-router/].every((w) => w.test(s.answer)), "no polling": polls(s) === 0 };
+  },
+  async pair(s) {
+    s.say("Is 2^61 - 1 prime, and is 2^67 - 1 prime? Get independent answers from two different model families and tell me whether they agree.");
+    await s.done(300_000);
+    return { "one pair": s.calls("Agent").length === 1 && s.calls("Agent")[0].pair === true, "right answer": /agree/i.test(s.answer), "no polling": polls(s) === 0 };
+  },
 };
 
 const FILES = { "a.txt": lines(17), "b.txt": lines(41), "c.txt": lines(63), "notes.txt": "Title: Tidal Locks\nAuthor: Ngozi Okafor\nYear: 1987\n", "build.sh": "#!/bin/sh\necho compiling\nsleep 25\necho wrote artifact-7731\n", "slow.sh": "#!/bin/sh\nsleep 15\necho ok\n" };
