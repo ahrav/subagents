@@ -3,6 +3,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil
 import { Type } from "typebox";
 import { installLadder } from "./ladder.ts";
 import { type Child, Manager } from "./manager.ts";
+import { Widget, describe, registerView, widgetRows } from "./view.ts";
 import { EFFORTS, type Effort } from "./models.ts";
 import { REPORT_KEY, depth } from "./protocol.ts";
 import { Waits } from "./waits.ts";
@@ -46,20 +47,22 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
       name: Type.Optional(Type.String({ description: "Name to reach it by later" })),
       model: Type.Optional(Type.String({ description: "Model name; the role has a default" })),
       thinking: Type.Optional(StringEnum(EFFORTS as Effort[], { description: "Effort level; the role has a default" })),
-      against: Type.Optional(Type.String({ description: "Name of the subagent whose work this one checks; it then runs on another model family" })),
+      against: Type.Optional(Type.String({ description: "Name of the subagent whose work this one checks; it then runs on another model family. With resume: the subagent whose answer is added to the prompt" })),
+      pair: Type.Optional(Type.Boolean({ description: "Run the brief on two model families that do not see each other. Both answers arrive together" })),
       run_in_background: Type.Optional(Type.Boolean({ description: "Default true. False waits and returns the result here" })),
       resume: Type.Optional(Type.String({ description: "Name of a finished subagent to continue in its own session with this prompt" })),
       cwd: Type.Optional(Type.String({ description: "Working directory. Default: yours" })),
     }),
     async execute(_id, params, signal) {
-      let child: Child;
+      let children: Child[];
       let notes: string[] = [];
       if (params.resume) {
-        child = manager.find(params.resume);
+        const child = manager.find(params.resume);
         if (child.state === "running" || child.state === "queued") throw new Error(`${child.name} is still at work. Use steer_subagent.`);
-        manager.resume(child, params.prompt);
+        manager.resume(child, params.prompt, params.against === undefined ? undefined : manager.find(params.against));
+        children = [child];
       } else {
-        ({ child, notes } = manager.launch({
+        ({ children, notes } = manager.launch({
           prompt: params.prompt,
           label: params.description,
           role: params.subagent_type ?? "worker",
@@ -67,15 +70,16 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
           ...(params.model === undefined ? {} : { model: params.model }),
           ...(params.thinking === undefined ? {} : { thinking: params.thinking as string }),
           ...(params.against === undefined ? {} : { against: params.against }),
+          ...(params.pair === undefined ? {} : { pair: params.pair }),
           ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
         }));
       }
       if (params.run_in_background === false) {
-        await manager.wait(child, signal);
-        return text([...notes, manager.read(child)].join("\n"));
+        await Promise.all(children.map((child) => manager.wait(child, signal)));
+        return text([...notes, ...children.map((child) => manager.read(child))].join("\n"));
       }
-      const how = child.state === "queued" ? "is in line behind other subagents" : "has started";
-      return text([`${child.name} ${how} (${child.role}, ${child.model}, ${child.effort}). Its result will arrive as a message.`, ...notes].join("\n"));
+      const started = children.map((child) => `${child.name} ${child.state === "queued" ? "is in line behind other subagents" : "has started"} (${child.role}, ${child.model}, ${child.effort}).`);
+      return text([...started, "The result will arrive as a message.", ...notes].join("\n"));
     },
   });
 
@@ -106,18 +110,12 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
       wait: Type.Optional(Type.Boolean({ description: "Wait until it ends" })),
     }),
     async execute(_id, params, signal) {
-      if (params.agent_id === undefined) return text(manager.list().slice(-40).map(line).join("\n") || "No subagent has been started.");
+      if (params.agent_id === undefined) return text(manager.list().slice(-40).map(describe).join("\n") || "No subagent has been started.");
       const child = manager.find(params.agent_id);
       if (params.wait) await manager.wait(child, signal);
       return text(manager.read(child));
     },
   });
-}
-
-function line(child: Child): string {
-  const minutes = ((child.endedAt ?? Date.now()) - child.startedAt) / 60_000;
-  const doing = child.pass?.progress.doing;
-  return `${child.name}: ${child.state}, ${minutes.toFixed(1)} min, ${child.role}, ${child.model.replace(/^.*[/.](?=claude|gpt)/, "")} ${child.effort}. ${child.label}${doing ? `. Now: ${doing}` : ""}`;
 }
 
 function registerWait(pi: ExtensionAPI, waits: Waits): void {
@@ -168,6 +166,7 @@ export default function deputies(pi: ExtensionAPI): void {
   let ui: ExtensionContext["ui"] | undefined;
   let reported = 0;
   let shown: string | undefined;
+  let widget: Widget | undefined;
   let waits: Waits;
 
   const pending = (): number => manager.activeCount + waits.size + manager.inbox.size;
@@ -179,7 +178,10 @@ export default function deputies(pi: ExtensionAPI): void {
     }
     const parts = [manager.activeCount && `${manager.activeCount} subagent${manager.activeCount === 1 ? "" : "s"}`, waits.size && `${waits.size} wait${waits.size === 1 ? "" : "s"}`].filter(Boolean);
     const status = parts.length ? parts.join(", ") : undefined;
-    if (status !== shown) ui?.setStatus("deputies", (shown = status));
+    if (status !== shown) {
+      ui?.setStatus("deputies", (shown = status));
+      widget?.update();
+    }
   };
   const report = (): void => {
     const count = pending();
@@ -191,9 +193,11 @@ export default function deputies(pi: ExtensionAPI): void {
 
   if (level < manager.config.maxDepth) registerAgentTools(pi, manager);
   registerWait(pi, waits);
+  if (level === 0) registerView(pi, manager, waits);
 
   pi.on("session_start", (event, ctx) => {
     ui = ctx.ui;
+    if (level === 0 && ctx.mode === "tui") widget = new Widget(ctx.ui, (theme) => widgetRows(manager.list(), waits.list(), theme));
     manager.bind(pi, ctx);
     manager.onChange = show;
     if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));
@@ -203,6 +207,7 @@ export default function deputies(pi: ExtensionAPI): void {
   });
   pi.on("session_shutdown", async (event) => {
     manager.onChange = () => {};
+    widget?.close();
     if (event.reason === "reload") {
       waits.close("the extensions were reloaded");
       manager.unbind();

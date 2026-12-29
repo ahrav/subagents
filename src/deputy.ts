@@ -30,6 +30,8 @@ export interface Progress {
   /** Steering messages the child has not read yet. */
   unread: number;
   effort?: string;
+  /** The model that gave the last answer. An extension in the child may change it, for example behind a provider's stop. */
+  model?: string;
 }
 
 interface Part {
@@ -45,6 +47,8 @@ interface AssistantMessage {
   stopReason?: string;
   errorMessage?: string;
   thinkingLevel?: string;
+  provider?: string;
+  model?: string;
   usage?: Usage;
 }
 
@@ -250,6 +254,7 @@ export class Pass {
     this.spent.turns += 1;
     addUsage(this.spent.usage, message.usage);
     if (message.thinkingLevel) this.progress.effort = message.thinkingLevel;
+    if (message.provider && message.model) this.progress.model = `${message.provider}/${message.model}`;
     const call = partsOf(message).findLast((p) => p.type === "toolCall");
     if (call) {
       const first = Object.values(call.arguments ?? {}).find((v) => typeof v === "string") ?? "";

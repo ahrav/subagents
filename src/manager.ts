@@ -35,10 +35,16 @@ export interface Saved {
   endedAt?: number;
   error?: string;
   spent: Spent;
+  /** The id of the child that works on the same brief on another model family. */
+  twin?: string;
 }
 
 export interface Child extends Saved {
   pass?: Pass;
+  /** The model and level that gave the last answer, where they differ from the launch. */
+  ran?: { model: string; effort: string };
+  /** True once the result has gone to the inbox or to a caller. */
+  told?: boolean;
   /** The answer of the last pass, while this process remembers it. */
   text?: string;
   /** The brief of a queued child, or messages that arrived before its next pass. */
@@ -59,19 +65,31 @@ export interface LaunchRequest {
   thinking?: string;
   cwd?: string;
   against?: string;
+  /** Starts two children with this brief on two model families. */
+  pair?: boolean;
 }
 
 export interface Launched {
-  child: Child;
+  children: Child[];
   notes: string[];
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, endedAt, error, spent } = c;
-  return { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), spent };
+  const { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, endedAt, error, spent, twin } = c;
+  return { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), spent, ...(twin === undefined ? {} : { twin }) };
 };
 
+const actual = (child: Child, pass: Pass): { model: string; effort: string } => ({ model: pass.progress.model ?? child.model, effort: pass.progress.effort ?? child.effort });
+
 const active = (c: Child): boolean => c.state === "queued" || c.state === "running";
+
+interface Choice {
+  model: AnyModel;
+  effort: Effort;
+  notes: string[];
+}
+
+const familyOfRef = (ref: string): string => familyOf({ id: ref.slice(ref.indexOf("/") + 1) });
 
 /** Keeps the head and the tail of a long answer and says where the whole of it is. */
 export function shorten(text: string, chars: number, where: string): string {
@@ -156,42 +174,58 @@ export class Manager {
   launch(request: LaunchRequest): Launched {
     const { pi, ctx } = this.live();
     const role = this.role(request.role);
-    const { model, effort, notes } = this.choose(request, role, ctx);
-    const id = `${(request.name ?? role.name).replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent"}-${randomBytes(3).toString("hex")}`;
-    const name = request.name?.trim() || this.freeName(role.name);
-    const holder = this.byName.get(name);
-    if (holder && active(this.children.get(holder)!)) throw new Error(`"${name}" is still at work. Send it a message with steer_subagent, or give the new subagent another name.`);
     const cwd = path.resolve(ctx.cwd, request.cwd ?? ".");
     if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`cwd ${cwd} is not a directory.`);
+    const author = request.against ? this.find(request.against) : undefined;
+    const avoid = new Set(author ? [familyOfRef(author.ran?.model ?? author.model)] : []);
+    const first = this.choose(request, role, ctx, avoid);
+    const choices = [first];
+    if (request.pair) {
+      const { model: _named, ...rest } = request;
+      choices.push(this.choose(rest, role, ctx, new Set([...avoid, familyOf(first.model)]), true));
+    }
+    const base = request.name?.trim() || this.freeName(role.name);
+    const names = request.pair ? choices.map((c) => `${base}-${familyOf(c.model)}`) : [base];
+    for (const name of names) {
+      const holder = this.byName.get(name);
+      if (holder && active(this.children.get(holder)!)) throw new Error(`"${name}" is still at work. Send it a message with steer_subagent, or give the new subagent another name.`);
+    }
+    const notes = [...new Set(choices.flatMap((c) => c.notes))];
     const { missing } = planTools(role, pi);
     if (missing.length) notes.push(`This session lacks ${missing.join(", ")}, so it runs without.`);
     const parentFile = ctx.sessionManager.getSessionFile();
     const dir = parentFile ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : path.join(os.tmpdir(), `pi-deputies-${process.pid}`);
-    const child: Child = {
-      id,
-      name,
-      label: request.label,
-      role: role.name,
-      model: refOf(model),
-      effort,
-      cwd,
-      dir,
-      state: "queued",
-      passes: 0,
-      startedAt: Date.now(),
-      spent: { turns: 0, usage: noUsage() },
-      waiting: [request.prompt],
-      watchers: 0,
-    };
-    this.keep(child);
-    this.enqueue(child);
-    return { child, notes };
+    const children = choices.map(({ model, effort }, i): Child => {
+      const name = names[i] ?? base;
+      const slug = name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
+      return {
+        id: `${slug}-${randomBytes(3).toString("hex")}`,
+        name,
+        label: request.label,
+        role: role.name,
+        model: refOf(model),
+        effort,
+        cwd,
+        dir,
+        state: "queued",
+        passes: 0,
+        startedAt: Date.now(),
+        spent: { turns: 0, usage: noUsage() },
+        waiting: [request.prompt],
+        watchers: 0,
+      };
+    });
+    const [one, two] = children;
+    if (one && two) [one.twin, two.twin] = [two.id, one.id];
+    for (const child of children) this.keep(child);
+    this.enqueue(...children);
+    return { children, notes };
   }
 
   /** Gives a child that is not at work a new pass in its own session. */
-  resume(child: Child, message: string): void {
+  resume(child: Child, message: string, against?: Child): void {
     this.role(child.role);
-    child.waiting.push(message);
+    child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${against.text ?? this.lastText(against)}` : message);
     this.enqueue(child);
   }
 
@@ -243,6 +277,7 @@ export class Manager {
 
   /** Describes a child with its answer in at most about `chars` characters, and withdraws its pending notice. */
   read(child: Child, chars = RESULT_CHARS): string {
+    if (!active(child)) child.told = true;
     this.inbox.withdraw(child.id);
     return this.render(child, chars);
   }
@@ -266,12 +301,14 @@ export class Manager {
 
   private render(child: Child, chars: number): string {
     const minutes = ((child.endedAt ?? Date.now()) - child.startedAt) / 60_000;
-    const facts = [`role="${child.role}"`, `model="${child.model}"`, `effort="${child.pass?.progress.effort ?? child.effort}"`, `minutes="${minutes.toFixed(1)}"`, `turns="${child.spent.turns}"`];
+    const ran = child.pass ? actual(child, child.pass) : (child.ran ?? child);
+    const facts = [`role="${child.role}"`, `model="${ran.model}"`, `effort="${ran.effort}"`, `minutes="${minutes.toFixed(1)}"`, `turns="${child.spent.turns}"`];
     const lines = [`<subagent name="${child.name}" state="${child.state}" ${facts.join(" ")}>`];
     if (child.pass) {
       const { phase, doing, unread } = child.pass.progress;
       lines.push(`At work: ${phase}${doing ? `, ${doing}` : ""}.${unread ? ` ${unread} message(s) not read yet.` : ""}`);
     }
+    if (ran.model !== child.model) lines.push(`It was started on ${child.model} and changed models on the way.`);
     if (child.state === "failed" || child.state === "stopped") lines.push(`It ${child.state === "failed" ? "failed" : "was stopped"}: ${child.error ?? "no reason recorded"}. A message to it continues its session.`);
     const text = active(child) ? "" : (child.text ?? this.lastText(child));
     const file = this.file(child);
@@ -310,28 +347,29 @@ export class Manager {
     return role;
   }
 
-  private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext): { model: AnyModel; effort: Effort; notes: string[] } {
+  /**
+   * Picks a model and a level. A model named in the call wins over every other wish; without one, the first usable model outside `avoid` is taken.
+   * `must` or a named author makes a missing second family an error. A role that only prefers another family falls back to the session's model.
+   */
+  private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext, avoid: ReadonlySet<string>, must = avoid.size > 0): Choice {
     const notes: string[] = [];
     const usable = ctx.scopedModels.length ? ctx.scopedModels.map((s) => s.model as AnyModel) : (ctx.modelRegistry.getAvailable() as AnyModel[]);
     const own = this.config.roles[role.name];
     const provider = ctx.model?.provider;
-    const author = request.against ? this.find(request.against) : undefined;
-    const authorFamily = author ? familyOf({ id: author.model.slice(author.model.indexOf("/") + 1) }) : role.family === "other" && ctx.model ? familyOf(ctx.model) : undefined;
+    const outside = avoid.size === 0 && role.family === "other" && ctx.model ? new Set([familyOf(ctx.model)]) : avoid;
     let model: AnyModel | undefined;
     let suffix: Effort | undefined;
     if (request.model) {
       const asked = parseModelRequest(request.model);
       model = findModel(usable, asked.text, provider);
       suffix = asked.effort;
-      if (authorFamily && familyOf(model) === authorFamily) notes.push(`It runs on the author's own family, ${authorFamily}, as asked.`);
+      if (avoid.has(familyOf(model))) notes.push(`It runs on the author's own family, ${familyOf(model)}, as asked.`);
     } else {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
-      const found = firstModel(usable, names, provider, new Set(authorFamily ? [authorFamily] : []));
+      const found = firstModel(usable, names, provider, outside);
       if (found) ({ model, effort: suffix } = found);
-      else if (authorFamily) {
-        model = usable.find((m) => familyOf(m) !== authorFamily);
-        if (!model && author) throw new Error(`No model outside the family ${authorFamily} is usable here.`);
-      }
+      else if (outside.size) model = usable.find((m) => !outside.has(familyOf(m)));
+      if (!model && must) throw new Error(`No model outside the family ${[...avoid].join(", ")} is usable here.`);
       if (!model) {
         model = ctx.model as AnyModel | undefined;
         if (!model) throw new Error("No model is selected.");
@@ -357,12 +395,16 @@ export class Manager {
     this.byName.set(child.name, child.id);
   }
 
-  private enqueue(child: Child): void {
-    this.inbox.withdraw(child.id);
-    child.state = "queued";
-    child.ended = new Promise((resolve) => (child.resolveEnded = resolve));
-    delete child.error;
-    delete child.endedAt;
+  /** Puts every child in line before any starts, because a start takes each child it finds in line. */
+  private enqueue(...children: Child[]): void {
+    for (const child of children) {
+      this.inbox.withdraw(child.id);
+      child.state = "queued";
+      child.ended = new Promise((resolve) => (child.resolveEnded = resolve));
+      delete child.error;
+      delete child.endedAt;
+      delete child.told;
+    }
     this.pump();
     this.changed();
   }
@@ -418,17 +460,33 @@ export class Manager {
     child.endedAt = Date.now();
     if (outcome.error) child.error = outcome.error;
     if (pass) {
+      child.ran = actual(child, pass);
       child.spent.turns += pass.spent.turns;
       addUsage(child.spent.usage, pass.spent.usage);
-      const slash = child.model.indexOf("/");
+      const { model } = child.ran;
+      const slash = model.indexOf("/");
       this.onUsage(pass.spent.usage);
-      if (pass.spent.turns) this.pi?.appendUsage({ kind: "subagent", provider: child.model.slice(0, slash), model: child.model.slice(slash + 1), usage: pass.spent.usage, note: child.name });
+      if (pass.spent.turns) this.pi?.appendUsage({ kind: "subagent", provider: model.slice(0, slash), model: model.slice(slash + 1), usage: pass.spent.usage, note: child.name });
     }
     this.save(child);
-    if (child.watchers === 0) this.inbox.add({ id: child.id, render: (chars) => this.render(child, chars) });
+    this.deliver(child);
     child.resolveEnded?.();
     this.pump();
     this.changed();
+  }
+
+  /** Queues the result as a notice, unless a caller waits for it. The first of two twins to end waits for the other, so both arrive together. */
+  private deliver(child: Child): void {
+    const twin = child.twin === undefined || child.passes > 1 ? undefined : this.children.get(child.twin);
+    if (twin && !active(twin) && !twin.told && twin.watchers === 0) this.tell(twin);
+    if (child.watchers > 0 || (twin && active(twin) && twin.passes <= 1)) return;
+    this.tell(child);
+  }
+
+  /** Puts the child's result into the inbox. */
+  tell(child: Child): void {
+    child.told = true;
+    this.inbox.add({ id: child.id, render: (chars) => this.render(child, chars) });
   }
 
   private save(child: Child): void {
