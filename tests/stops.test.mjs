@@ -332,6 +332,19 @@ for (const [what, more] of [["was told to load no extensions", { args: ["--no-ex
     s.fails(1, /^Nothing was sent/);
     assert.equal(s.requests(1).length, 1);
   });
+  await run(`nor does one that is still at work behind the stop, where the session ${what}`, { extensions: { "guard.ts": GUARD }, ...more }, async (s) => {
+    s.lost = ["kid 1"];
+    await s.prompt(agent(script(call("wait_for", { command: "sleep 300" }), { error: STOP }), { name: "kid" }), { text: "ok" });
+    await until(() => s.requests(1).length === 2, "the stop");
+    await sleep(500);
+    await s.prompt(call("steer_subagent", { agent_id: "kid", message: "Please go on." }), call("steer_subagent", { agent_id: "kid", message: "enough", mode: "stop" }), { text: "ok" });
+    await until(() => s.results("steer_subagent").length === 2, "both answers");
+    assert.match(s.results("steer_subagent")[0].text, /^Nothing was sent\. The provider stopped the last request of kid \(Provider stopped with: content_filtered\)/);
+    assert.match(s.results("steer_subagent")[1].text, /state="stopped"/);
+    s.fails(1, /^Nothing was sent/);
+    s.ends(s.requests(1)[0].pid);
+    assert.equal(s.requests(1).length, 2);
+  });
 }
 
 await run("a child behind a stop ends also where a guard cuts the run that one of its waits starts", guarded, async (s) => {

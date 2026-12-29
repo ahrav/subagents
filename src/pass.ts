@@ -194,7 +194,7 @@ export class Pass {
   private async allow(): Promise<void> {
     await this.briefed;
     if (this.outcome) return;
-    const why = await this.refusal().catch(() => undefined);
+    const why = await this.refusal().catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${error.message}` : undefined));
     if (why) throw new Error(`Nothing was sent. ${why}`);
   }
 
@@ -318,7 +318,7 @@ export class Pass {
         if (role === "assistant") {
           this.settled = false;
           this.enter("model");
-        } else if (this.progress.phase !== "starting" && this.progress.unread > 0) {
+        } else if (this.progress.phase !== "starting" && this.progress.unread > 0 && !this.outcome) {
           this.progress.unread -= 1;
         }
         break;
