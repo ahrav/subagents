@@ -6,14 +6,14 @@ import { fileURLToPath } from "node:url";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Config, loadConfig } from "./config.ts";
-import { type Outcome, Pass, type Spent, type State } from "./deputy.ts";
+import { type Outcome, Pass, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
 import { DEPTH_ENV, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, loadRoles } from "./roles.ts";
 import { planTools } from "./tools.ts";
 
-const ENTRY = "deputies";
+const ENTRY = "subagents";
 const RESULT_CHARS = 10_000;
 const QUIT_WAIT_MS = 3000;
 const SELF = fileURLToPath(new URL("./index.ts", import.meta.url));
@@ -194,7 +194,7 @@ export class Manager {
     const { missing } = planTools(role, pi);
     if (missing.length) notes.push(`This session lacks ${missing.join(", ")}, so it runs without.`);
     const parentFile = ctx.sessionManager.getSessionFile();
-    const dir = parentFile ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : path.join(os.tmpdir(), `pi-deputies-${process.pid}`);
+    const dir = parentFile ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : path.join(os.tmpdir(), `subagents-${process.pid}`);
     const children = choices.map(({ model, effort }, i): Child => {
       const name = names[i] ?? base;
       const slug = name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
@@ -411,7 +411,7 @@ export class Manager {
 
   private pump(): void {
     for (const child of this.children.values()) {
-      if (this.list().filter((c) => c.state === "running").length >= this.config.maxRunning) return;
+      if (this.list().filter((c) => c.state === "running").length >= this.config.maxConcurrent) return;
       if (child.state === "queued" && this.pi) this.start(child);
     }
   }

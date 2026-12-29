@@ -93,7 +93,7 @@ await run("a check runs outside the author's family", {}, async (s) => {
 
 await run("a child loads only the listed extensions and those its tools need", {
   config: { extensions: ["extensions/scripted.ts"] },
-  extensions: { "extra.ts": `export default (pi) => { pi.registerTool({ name: "extra", label: "e", description: "e", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "x" }], details: {} }; } }); };`, "other.ts": `import * as fs from "node:fs"; export default () => { if (process.env.PI_DEPUTIES_DEPTH) fs.appendFileSync(process.env.SCRIPT_LOG + ".other", "loaded"); };` },
+  extensions: { "extra.ts": `export default (pi) => { pi.registerTool({ name: "extra", label: "e", description: "e", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "x" }], details: {} }; } }); };`, "other.ts": `import * as fs from "node:fs"; export default () => { if (process.env.PI_SUBAGENTS_DEPTH) fs.appendFileSync(process.env.SCRIPT_LOG + ".other", "loaded"); };` },
   roles: { user: "---\ndescription: uses extra\ntools: extra, missing\n---\nGo." },
 }, async (s) => {
   await s.prompt(agent(script({ text: "k" }), { subagent_type: "user" }), { text: "ok" });

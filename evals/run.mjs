@@ -15,7 +15,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class Live {
   constructor(model, files) {
-    this.dir = fs.mkdtempSync(path.join(os.tmpdir(), "deputies-eval-"));
+    this.dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-eval-"));
     const agentDir = path.join(this.dir, "agent");
     this.cwd = path.join(this.dir, "work");
     fs.mkdirSync(agentDir);
@@ -23,7 +23,7 @@ class Live {
     for (const file of ["auth.json", "models.json"]) if (fs.existsSync(path.join(source, file))) fs.copyFileSync(path.join(source, file), path.join(agentDir, file));
     const { enabledModels, retry } = JSON.parse(fs.readFileSync(path.join(source, "settings.json"), "utf8"));
     fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ enabledModels, retry }));
-    fs.writeFileSync(path.join(agentDir, "deputies.json"), JSON.stringify({ roles: { worker: { model: "claude-haiku-5-5", thinking: "low" }, researcher: { model: "claude-haiku-5-5", thinking: "low" }, reviewer: { thinking: "low" }, judge: { thinking: "low" } } }));
+    fs.writeFileSync(path.join(agentDir, "subagents.json"), JSON.stringify({ roles: { worker: { model: "claude-haiku-5-5", thinking: "low" }, researcher: { model: "claude-haiku-5-5", thinking: "low" }, reviewer: { thinking: "low" }, judge: { thinking: "low" } } }));
     for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(this.cwd, name), text, { mode: 0o755 });
     this.records = [];
     this.stderr = "";
@@ -46,7 +46,7 @@ class Live {
   /** True once the session is idle with no child and no wait left. */
   get quiet() {
     const last = this.records.findLastIndex((r) => r.type === "agent_settled" || r.type === "agent_start");
-    const status = this.records.findLast((r) => r.method === "setStatus" && r.statusKey === "deputies");
+    const status = this.records.findLast((r) => r.method === "setStatus" && r.statusKey === "subagents");
     return this.records[last]?.type === "agent_settled" && !status?.statusText;
   }
   async done(ms = 180_000) {

@@ -1,13 +1,13 @@
 import type { Usage } from "@earendil-works/pi-ai";
 
 /** Set in each child process to its depth below the main session, counted from 1. */
-export const DEPTH_ENV = "PI_DEPUTIES_DEPTH";
+export const DEPTH_ENV = "PI_SUBAGENTS_DEPTH";
 
 /**
  * A child reports to its parent through `ui.setStatus` with this key. pi writes those calls into the same output stream as its
  * events, so a report keeps its place among them.
  */
-export const REPORT_KEY = "pi-deputies";
+export const REPORT_KEY = "subagents";
 
 export type Report =
   /** How many things will wake the child after it settles: its own running children and waits. */

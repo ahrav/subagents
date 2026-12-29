@@ -39,7 +39,7 @@ export default function (pi: any) {
       const last = context.messages.at(-1);
       const system = context.messages.find((x: any) => x.role === "system");
       if (process.env.SCRIPT_LOG) {
-        const entry = { at: Date.now(), pid: process.pid, depth: Number(process.env.PI_DEPUTIES_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
+        const entry = { at: Date.now(), pid: process.pid, depth: Number(process.env.PI_SUBAGENTS_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
         fs.appendFileSync(process.env.SCRIPT_LOG, `${JSON.stringify(entry)}\n`);
       }
       const message: any = { role: "assistant", content: [], api: "scripted", provider: "scripted", model: m.id, usage: { ...zero(), input: 10, output: 5, totalTokens: 15, cost: { ...zero(), total: 0.01 } }, stopReason: "stop", timestamp: Date.now() };

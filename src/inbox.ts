@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export const NOTICE = "deputies-notice";
+export const NOTICE = "subagents-notice";
 
 export interface Notice {
   id: string;

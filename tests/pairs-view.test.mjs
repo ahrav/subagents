@@ -56,7 +56,7 @@ await run("a pair fails to start when only one family is there", { settings: { e
   assert.equal(s.requests(1).length, 0);
 });
 
-await run("a result names the model that gave it when the child changed models", { extensions: { "switch.ts": `export default (pi) => { if (process.env.PI_DEPUTIES_DEPTH) pi.on("turn_end", async (_e, ctx) => { await pi.setModel(ctx.modelRegistry.find("scripted", "gpt-one")); }); };` } }, async (s) => {
+await run("a result names the model that gave it when the child changed models", { extensions: { "switch.ts": `export default (pi) => { if (process.env.PI_SUBAGENTS_DEPTH) pi.on("turn_end", async (_e, ctx) => { await pi.setModel(ctx.modelRegistry.find("scripted", "gpt-one")); }); };` } }, async (s) => {
   await s.prompt(agent(script(call("bash", { command: "true" }), { text: "switched" })), { text: "ok" });
   await until(() => s.notices().length === 1, "the result");
   assert.match(s.notices()[0], /model="scripted\/gpt-one"[^]*started on scripted\/claude-one/);

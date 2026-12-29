@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 export interface Config {
   /** Children running at once; launches above it wait in line. */
-  maxRunning: number;
+  maxConcurrent: number;
   /** How many levels of children may exist below the main session. */
   maxDepth: number;
   /** Extensions each child loads: every one the parent would load, or the listed files and directories. */
@@ -17,7 +17,7 @@ export interface Config {
 }
 
 export const DEFAULTS: Config = {
-  maxRunning: 16,
+  maxConcurrent: 16,
   maxDepth: 2,
   extensions: "all",
   stallMinutes: 20,
@@ -30,7 +30,7 @@ const isStrings = (value: unknown): value is string[] => Array.isArray(value) &&
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
 
 const CHECKS: { [K in keyof Config]: [(value: unknown) => value is Config[K], string] } = {
-  maxRunning: [isCount, "a whole number from 1"],
+  maxConcurrent: [isCount, "a whole number from 1"],
   maxDepth: [isCount, "a whole number from 1"],
   extensions: [(v): v is "all" | string[] => v === "all" || isStrings(v), '"all" or a list of paths'],
   stallMinutes: [(v): v is number => typeof v === "number" && v > 0, "a positive number"],
@@ -41,7 +41,7 @@ const CHECKS: { [K in keyof Config]: [(value: unknown) => value is Config[K], st
   ],
 };
 
-/** Reads `deputies.json`. A key that is unknown or malformed keeps its default and is named in `problems`. */
+/** Reads `subagents.json`. A key that is unknown or malformed keeps its default and is named in `problems`. */
 export function parseConfig(text: string, file: string): { config: Config; problems: string[] } {
   const problems: string[] = [];
   const config: Config = { ...DEFAULTS };
@@ -65,7 +65,7 @@ export function parseConfig(text: string, file: string): { config: Config; probl
 }
 
 export function loadConfig(agentDir: string): { config: Config; problems: string[] } {
-  const file = path.join(agentDir, "deputies.json");
+  const file = path.join(agentDir, "subagents.json");
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");

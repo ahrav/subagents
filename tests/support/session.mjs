@@ -37,7 +37,7 @@ export class Session {
   }
 
   constructor({ config, settings, roles = {}, extensions = {}, args = [], dir, env = {} } = {}) {
-    this.dir = dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "deputies-test-"));
+    this.dir = dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "subagents-test-"));
     this.agentDir = path.join(this.dir, "agent");
     this.cwd = path.join(this.dir, "work");
     this.log = path.join(this.dir, "requests.jsonl");
@@ -47,11 +47,11 @@ export class Session {
     for (const [name, source] of Object.entries(extensions)) fs.writeFileSync(path.join(this.agentDir, "extensions", name), source);
     for (const [name, text] of Object.entries(roles)) fs.writeFileSync(path.join(this.agentDir, "agents", `${name}.md`), text);
     fs.writeFileSync(path.join(this.agentDir, "settings.json"), JSON.stringify({ enabledModels: ["scripted/*"], retry: { baseDelayMs: 5, maxRetries: 3 }, ...settings }));
-    if (config) fs.writeFileSync(path.join(this.agentDir, "deputies.json"), JSON.stringify(config));
+    if (config) fs.writeFileSync(path.join(this.agentDir, "subagents.json"), JSON.stringify(config));
     this.records = [];
     this.stderr = "";
     const base = { ...process.env, PI_CODING_AGENT_DIR: this.agentDir, SCRIPT_LOG: this.log, PI_OFFLINE: "1", ...env };
-    for (const name of ["PI_DEPUTIES_DEPTH", "PI_SUBAGENT_CHILD", "PI_CODING_AGENT_SESSION_DIR"]) delete base[name];
+    for (const name of ["PI_SUBAGENTS_DEPTH", "PI_SUBAGENT_CHILD", "PI_CODING_AGENT_SESSION_DIR"]) delete base[name];
     // Tests run on the scripted provider alone: every credential is taken away, so a wrong model choice fails instead of spending money.
     for (const name of Object.keys(base)) if (/^AWS_|API_KEY$|_TOKEN$/.test(name)) delete base[name];
     Object.assign(base, { AWS_EC2_METADATA_DISABLED: "true", AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" });
@@ -100,8 +100,8 @@ export class Session {
   }
 
   notices() {
-    const seen = this.records.filter((r) => r.type === "message_end" && r.message.role === "custom" && r.message.customType === "deputies-notice").map((r) => r.message.content);
-    const entries = this.records.filter((r) => r.type === "entry_appended" && r.entry?.customType === "deputies-notice").map((r) => r.entry.content);
+    const seen = this.records.filter((r) => r.type === "message_end" && r.message.role === "custom" && r.message.customType === "subagents-notice").map((r) => r.message.content);
+    const entries = this.records.filter((r) => r.type === "entry_appended" && r.entry?.customType === "subagents-notice").map((r) => r.entry.content);
     return [...seen, ...entries];
   }
 

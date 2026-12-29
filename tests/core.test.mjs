@@ -110,7 +110,7 @@ await run("stop ends the child and everything it started", {}, async (s) => {
   assert.equal(s.notices().length, 0);
 });
 
-await run("launches above the limit wait in line", { config: { maxRunning: 1 } }, async (s) => {
+await run("launches above the limit wait in line", { config: { maxConcurrent: 1 } }, async (s) => {
   const launch = (name) => ({ name: "Agent", arguments: { description: "x", name, prompt: script({ text: name, delayMs: 300 }) } });
   await s.prompt({ tools: [launch("one"), launch("two")] }, { text: "ok" });
   await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");

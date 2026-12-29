@@ -1,4 +1,4 @@
-# pi-deputies
+# subagents
 
 Subagents for [pi](https://pi.dev). A session hands a brief to a child, goes on working, and gets the child's answer as a
 message. Each child is a pi process of its own with a saved session.
@@ -8,7 +8,7 @@ This is an early version. The core works and is tested; `docs/design.md` lists w
 ## Install
 
 ```sh
-pi install git:github.com/ahrav/pi-deputies
+pi install git:github.com/ahrav/subagents
 ```
 
 Remove other packages that register a tool named `Agent` first.
@@ -68,11 +68,11 @@ The model and level in a call win over the role's. A model that cannot run fails
 
 ## Settings
 
-`~/.pi/agent/deputies.json`, all optional:
+`~/.pi/agent/subagents.json`, all optional:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `maxRunning` | 16 | Children at work at once. Later ones wait in line |
+| `maxConcurrent` | 16 | Children at work at once. Later ones wait in line |
 | `maxDepth` | 2 | Levels of children below the main session |
 | `extensions` | `"all"` | What a child loads: every installed extension, or a list of paths. A list makes children lighter. Extensions that a role's tools come from are added |
 | `stallMinutes` | 20 | A child whose model sends nothing for this long is stopped |

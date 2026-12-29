@@ -1,6 +1,6 @@
 # Design
 
-pi-deputies lets a pi session hand work to child agents. Each child is its own
+subagents lets a pi session hand work to child agents. Each child is its own
 `pi` process with a saved session.
 
 ## What the evidence asked for
@@ -22,11 +22,11 @@ The design follows a review of how subagent tools were used across a large set o
 | File | Role |
 |---|---|
 | `index.ts` | Entry, in the main session and in each child: tools and session events |
-| `config.ts` | `deputies.json`: reading and validation |
+| `config.ts` | `subagents.json`: reading and validation |
 | `roles.ts` | Role files: packaged, user, project |
 | `models.ts` | Model lookup, families, effort levels |
 | `manager.ts` | Launch, queue, stop, resume, records |
-| `deputy.ts` | One pass of one child: steering, progress, verdict |
+| `pass.ts` | One pass of one child: steering, progress, verdict |
 | `tools.ts` | Which extensions and tool names a role needs in a child |
 | `protocol.ts` | What a child reports to its parent |
 | `process.ts` | The `pi --mode rpc` process |
@@ -57,5 +57,5 @@ Each slice lands with its tests.
 2. `wait_for`.
 3. Families: `against` and `family: other` are in. Pairs and one challenge round follow.
 4. Evals: tool adherence, launch cost, scout models, decision models.
-5. Widget and `/deputies`.
+5. Widget and `/subagents`.
 6. Standing roles, after a trial.

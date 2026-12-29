@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { Session, agent, script, sleep, until } from "../tests/support/session.mjs";
 
 const RUNS = Number(process.env.RUNS ?? 5);
-const LAG = `import * as fs from "node:fs"; export default (pi) => { if (process.env.PI_DEPUTIES_DEPTH) return; let last = performance.now(), worst = 0; setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last - 5); last = now; }, 5).unref(); pi.on("agent_start", () => { worst = 0; }); pi.on("agent_settled", () => fs.writeFileSync(process.env.SCRIPT_LOG + ".lag", String(worst))); };`;
+const LAG = `import * as fs from "node:fs"; export default (pi) => { if (process.env.PI_SUBAGENTS_DEPTH) return; let last = performance.now(), worst = 0; setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last - 5); last = now; }, 5).unref(); pi.on("agent_start", () => { worst = 0; }); pi.on("agent_settled", () => fs.writeFileSync(process.env.SCRIPT_LOG + ".lag", String(worst))); };`;
 const median = (xs) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)];
 const rss = (pid) => Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? 0) / 1024;
 

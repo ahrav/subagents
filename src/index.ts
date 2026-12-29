@@ -10,8 +10,8 @@ import { Waits } from "./waits.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
 const PARKED_VERSION = 1;
-const PARKED = Symbol.for("pi-deputies.parked");
-const LOADED = Symbol.for("pi-deputies.loaded");
+const PARKED = Symbol.for("subagents.parked");
+const LOADED = Symbol.for("subagents.loaded");
 
 interface Slots {
   [PARKED]?: { version: number; manager: Manager } | undefined;
@@ -152,7 +152,7 @@ function registerWait(pi: ExtensionAPI, waits: Waits): void {
   });
 }
 
-export default function deputies(pi: ExtensionAPI): void {
+export default function subagents(pi: ExtensionAPI): void {
   const level = depth();
   // A child gets this file by `-e` and may find it a second time as an installed package.
   if (level > 0) {
@@ -180,7 +180,7 @@ export default function deputies(pi: ExtensionAPI): void {
     const parts = [manager.activeCount && `${manager.activeCount} subagent${manager.activeCount === 1 ? "" : "s"}`, waits.size && `${waits.size} wait${waits.size === 1 ? "" : "s"}`].filter(Boolean);
     const status = parts.length ? parts.join(", ") : undefined;
     if (status !== shown) {
-      ui?.setStatus("deputies", (shown = status));
+      ui?.setStatus("subagents", (shown = status));
       widget?.update();
     }
   };
@@ -203,7 +203,7 @@ export default function deputies(pi: ExtensionAPI): void {
     manager.onChange = show;
     if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));
     manager.restore(ctx);
-    if (level === 0 && event.reason !== "reload" && manager.problems.length && ctx.hasUI) ctx.ui.notify(`pi-deputies:\n${manager.problems.join("\n")}`, "warning");
+    if (level === 0 && event.reason !== "reload" && manager.problems.length && ctx.hasUI) ctx.ui.notify(`subagents:\n${manager.problems.join("\n")}`, "warning");
     show();
   });
   pi.on("session_shutdown", async (event) => {

@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULTS, parseConfig } from "../src/config.ts";
-import { judge, wantsLine } from "../src/deputy.ts";
+import { judge, wantsLine } from "../src/pass.ts";
 import { shareOf } from "../src/inbox.ts";
 import { shorten } from "../src/manager.ts";
 import { parseRole } from "../src/roles.ts";
 import { planTools } from "../src/tools.ts";
 
 test("a wrong or unknown setting keeps the default and is named", () => {
-  const { config, problems } = parseConfig(JSON.stringify({ maxRunning: 0, extensions: ["a"], timeout: 5, stallMinutes: 3 }), "f");
+  const { config, problems } = parseConfig(JSON.stringify({ maxConcurrent: 0, extensions: ["a"], timeout: 5, stallMinutes: 3 }), "f");
   assert.deepEqual(config, { ...DEFAULTS, extensions: ["a"], stallMinutes: 3 });
-  assert.deepEqual(problems, ['f: "maxRunning" must be a whole number from 1', 'f: unknown key "timeout"']);
+  assert.deepEqual(problems, ['f: "maxConcurrent" must be a whole number from 1', 'f: unknown key "timeout"']);
   assert.equal(parseConfig("{", "f").problems.length, 1);
 });
 

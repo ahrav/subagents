@@ -5,7 +5,7 @@ import type { Child, Manager } from "./manager.ts";
 import { baseName } from "./models.ts";
 import type { Waits } from "./waits.ts";
 
-const WIDGET = "deputies";
+const WIDGET = "subagents";
 const ROWS = 8;
 const PREVIEW_LINES = 6;
 
@@ -37,7 +37,7 @@ export function widgetRows(children: readonly Child[], waits: readonly string[],
     ...children.filter((c) => c.state === "queued").map((c) => `${theme.fg("dim", `○ ${c.name} in line`)}`),
     ...waits.map((w) => theme.fg("dim", `◷ ${w}`)),
   ];
-  return rows.length > ROWS ? [...rows.slice(0, ROWS - 1), theme.fg("dim", `and ${rows.length - ROWS + 1} more, /deputies lists them`)] : rows;
+  return rows.length > ROWS ? [...rows.slice(0, ROWS - 1), theme.fg("dim", `and ${rows.length - ROWS + 1} more, /subagents lists them`)] : rows;
 }
 
 /** Draws the widget once a second while there is something to show. No timer runs otherwise. */
@@ -83,8 +83,8 @@ export function noticeText(content: string, options: Pick<MessageRenderOptions, 
 
 export function registerView(pi: ExtensionAPI, manager: Manager, waits: Waits): void {
   pi.registerMessageRenderer(NOTICE, (message, options, theme) => new Text(noticeText(typeof message.content === "string" ? message.content : "", options, theme), options.outputPad, 0));
-  pi.registerCommand("deputies", {
-    description: "List subagents and waits. /deputies stop <name> ends one; /deputies roles lists the roles",
+  pi.registerCommand("subagents", {
+    description: "List subagents and waits. /subagents stop <name> ends one; /subagents roles lists the roles",
     getArgumentCompletions: (prefix) => {
       const all = ["roles", ...manager.list().filter((c) => c.state === "running" || c.state === "queued").map((c) => `stop ${c.name}`)];
       return all.filter((v) => v.startsWith(prefix)).map((value) => ({ value, label: value }));
