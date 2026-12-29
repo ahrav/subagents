@@ -1,6 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
 import { REPORT_KEY, addUsage, noUsage, parseReport } from "./protocol.ts";
+import { type Ended, standingStop } from "./stops.ts";
 
 export type State = "queued" | "running" | "done" | "failed" | "stopped";
 
@@ -9,6 +10,8 @@ export interface Launch {
   cwd: string;
   env: Record<string, string>;
   stallMs: number;
+  /** The words of a provider's stop at which the child's former pass ended. */
+  stop?: string;
 }
 
 /** How one pass ended. `text` is the child's last answer, partial when the pass failed. */
@@ -16,6 +19,8 @@ export interface Outcome {
   state: "done" | "failed" | "stopped";
   text: string;
   error?: string;
+  /** The words of a provider's stop that no answer has followed. */
+  stop?: string;
 }
 
 export interface Spent {
@@ -43,11 +48,9 @@ interface Part {
   arguments?: Record<string, unknown>;
 }
 
-interface AssistantMessage {
+interface AssistantMessage extends Ended {
   role: string;
   content?: Part[] | string;
-  stopReason?: string;
-  errorMessage?: string;
   thinkingLevel?: string;
   provider?: string;
   model?: string;
@@ -116,6 +119,9 @@ export class Pass {
   private last: AssistantMessage | undefined;
   private earlierText = "";
   private outcome: Outcome | undefined;
+  private byProvider: string | undefined;
+  /** True once pi has started a run for a message of this pass. */
+  private begun = false;
   /** Requests whose answer decides whether the child goes on after it settles. */
   private open = 0;
   private settled = false;
@@ -127,6 +133,7 @@ export class Pass {
   constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void) {
     this.onChange = onChange;
     this.onEnd = onEnd;
+    this.byProvider = launch.stop;
     this.process = new PiProcess({
       args: launch.args,
       cwd: launch.cwd,
@@ -204,12 +211,17 @@ export class Pass {
       await this.process.request(command, (data) => {
         const { disposition } = (data ?? {}) as { disposition?: string };
         became = disposition;
-        if (disposition === "started") this.settled = false;
+        if (disposition === "started") {
+          this.settled = false;
+          this.begun = true;
+        }
         close();
-        // pi starts no run for such a message, so no `agent_settled` follows. The extension can start one by itself, as a command does.
-        if (disposition === "handled" && this.progress.phase === "starting") {
+        // pi starts no run for such a message, so no `agent_settled` follows. The extension can start one by itself, as a command does. Another message
+        // that is still on its way decides for itself, and a run that has started may take its time to its first request.
+        const idle = (): boolean => this.progress.phase === "starting" && this.open === 0 && !this.begun;
+        if (disposition === "handled" && idle()) {
           setTimeout(() => {
-            if (this.progress.phase === "starting") this.fail("an extension of its session took the message, and no request went out");
+            if (idle()) this.fail("an extension of its session took the message, and no request went out");
           }, TAKEN_MS).unref();
         }
       });
@@ -294,7 +306,9 @@ export class Pass {
 
   private answered(message: AssistantMessage): void {
     if (this.last) this.earlierText = textOf(this.last) || this.earlierText;
-    this.last = message;
+    // An extension that guards a stop aborts the run which would follow it. The stop is then how the pass ended, and the abort says nothing new.
+    if (message.stopReason !== "aborted" || this.last?.stopReason !== "error") this.last = message;
+    this.byProvider = standingStop(message, this.byProvider);
     this.spent.turns += 1;
     addUsage(this.spent.usage, message.usage);
     if (message.thinkingLevel) this.progress.effort = message.thinkingLevel;
@@ -332,6 +346,6 @@ export class Pass {
       const how = exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`;
       this.outcome = { state: "failed", text: this.last ? textOf(this.last) || this.earlierText : "", error: `its process ended with ${how}${exit.stderr ? `: ${exit.stderr.slice(-1500)}` : ""}` };
     }
-    this.onEnd(this.outcome);
+    this.onEnd({ ...this.outcome, ...(this.byProvider === undefined ? {} : { stop: this.byProvider }) });
   }
 }

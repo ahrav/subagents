@@ -110,6 +110,8 @@ here.
 
 - A child succeeds when its last message stopped by itself and holds text. Anything else is a failure. The failure
   carries the text so far and the path of the session, and a message to the child continues it.
+- When a provider stops a child's request for its content, the result gives the provider's words. A call with the same
+  brief is then refused under every name, role and model, in this session, its later runs and its forks.
 - A child is trusted in your session's own folder. In another one it is trusted where pi's list of trusted folders or
   `defaultProjectTrust` says so.
 - A result arrives at the end of the current tool step, before the session settles, or at once when it is idle. Results

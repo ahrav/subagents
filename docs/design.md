@@ -25,6 +25,7 @@ The design follows a review of how subagent tools were used across a large set o
 | `config.ts` | `subagents.json`: reading and validation |
 | `roles.ts` | Role files: packaged, user, project |
 | `models.ts` | Model lookup, families, effort levels |
+| `stops.ts` | Which end of an answer is a provider's stop |
 | `manager.ts` | Launch, queue, stop, resume, records |
 | `pass.ts` | One pass of one child: steering, progress, verdict |
 | `tools.ts` | Which extensions and tool names a role needs in a child |
@@ -63,7 +64,11 @@ The design follows a review of how subagent tools were used across a large set o
 13. Of two role files with one name, the later place wins: packaged, other
     packages, user, `.agents/agents`, `.pi/agents`. The last two count in a
     trusted project. A file with a bound that has no effect here takes the name away.
-14. A child gets the session's trust in the session's own folder alone.
+14. A provider's stop is the reason of a pass until an answer follows it. A fault,
+    an abort and a message that an extension takes leave it standing.
+15. A brief that a stop has ended does not go out again from this session, its later
+    runs or its forks. A stop reason that nobody knows counts as a stop.
+16. A child gets the session's trust in the session's own folder alone.
 
 ## Plan
 

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,11 +6,13 @@ import { fileURLToPath } from "node:url";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Config, loadConfig } from "./config.ts";
+import { JsonlReader } from "./jsonl.ts";
 import { type Outcome, Pass, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
 import { DEPTH_ENV, ENDED_EVENT, type Ended, ROLES_EVENT, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
+import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
 
 const ENTRY = "subagents";
@@ -34,6 +36,10 @@ export interface Saved {
   startedAt: number;
   endedAt?: number;
   error?: string;
+  /** The digest of its brief. */
+  brief?: string;
+  /** The words of a provider's stop that no answer has followed. */
+  stop?: string;
   spent: Spent;
   /** The id of the child that works on the same brief on another model family. */
   twin?: string;
@@ -75,13 +81,62 @@ export interface Launched {
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, endedAt, error, spent, twin } = c;
-  return { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), spent, ...(twin === undefined ? {} : { twin }) };
+  const { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, endedAt, error, brief, stop, spent, twin } = c;
+  return { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(stop === undefined ? {} : { stop }), spent, ...(twin === undefined ? {} : { twin }) };
 };
+
+const digest = (brief: string): string => createHash("sha256").update(brief.trim()).digest("hex");
+
+/** The reason of an end that came after a provider's stop, with the words of the stop ahead of it. */
+const afterStop = (error: string, stop: string | undefined): string => (stop === undefined || error.includes(stop) ? error : `${stop}. After that: ${error}`);
+
+/** Thrown for a brief that a provider's stop has ended, with the words of that stop. */
+class StoppedBrief extends Error {
+  readonly stop: string;
+  constructor(name: string, stop: string) {
+    super(`Nothing went out: the provider stopped this same brief in "${name}" (${stop}). A stopped request does not go out again under another name, role or model. Report the stop.`);
+    this.stop = stop;
+  }
+}
+
+/** Hands on each record of a session file whose first bytes `wants` accepts, and holds one piece of the file at a time. A file that is gone and a line that broke off give none. */
+function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord: (record: T) => void): void {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, "r");
+    const reader = new JsonlReader(wants, (line) => {
+      let record: T;
+      try {
+        record = JSON.parse(line) as T;
+      } catch {
+        return;
+      }
+      onRecord(record);
+    });
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(1 << 20);
+      const length = fs.readSync(fd, chunk);
+      if (length === 0) break;
+      reader.push(chunk.subarray(0, length));
+    }
+    reader.push(Buffer.from("\n"));
+  } catch {
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
 
 const actual = (child: Child, pass: Pass): { model: string; effort: string } => ({ model: pass.progress.model ?? child.model, effort: pass.progress.effort ?? child.effort });
 
 const active = (c: Child): boolean => c.state === "queued" || c.state === "running";
+
+/** The parts of a session file's record that say what became of a child. */
+interface SessionRecord {
+  type: string;
+  parentSession?: string;
+  customType?: string;
+  data?: unknown;
+}
 
 interface Choice {
   model: AnyModel;
@@ -151,8 +206,10 @@ export class Manager {
       if (this.children.get(data.id)?.pass) continue;
       const child: Child = { ...data, waiting: [], watchers: 0 };
       if (active(child)) {
+        const stop = this.stopOf(child);
         child.state = "stopped";
-        child.error = "the main session ended";
+        if (stop !== undefined) child.stop = stop;
+        child.error = afterStop("the main session ended", stop);
       }
       this.keep(child);
     }
@@ -180,8 +237,45 @@ export class Manager {
     throw new Error(`No subagent is called "${nameOrId}". ${names.length ? `There are: ${names.slice(-20).join(", ")}.` : "None has been started."}`);
   }
 
+  /** What a record says of a provider's stop. A process that was killed wrote no end of its children, so the session file of such a child tells it. */
+  private stopOf(child: Saved): string | undefined {
+    if (child.stop !== undefined || !active(child as Child)) return child.stop;
+    const file = this.file(child);
+    const answer = (head: string): boolean => head.startsWith('{"type":"message"') && head.includes('"role":"assistant"');
+    let stop: string | undefined;
+    if (file) readRecords<{ message: AnswerEnd }>(file, answer, ({ message }) => (stop = standingStop(message, stop)));
+    return stop;
+  }
+
+  /**
+   * Throws where `brief` is the text of a brief that a provider's stop has ended: a stopped request does not go out again under another name, role or model.
+   * The children of the whole session count, those of other branches too, and so do those of each session that it was forked from.
+   */
+  private refuseStopped(brief: string): void {
+    const { ctx } = this.live();
+    const sources: SessionRecord[][] = [ctx.sessionManager.getEntries()];
+    const seen = new Set<string>();
+    for (let from = ctx.sessionManager.getHeader()?.parentSession; from !== undefined && !seen.has(from); ) {
+      seen.add(from);
+      const records: SessionRecord[] = [];
+      readRecords<SessionRecord>(from, (head) => head.startsWith('{"type":"session"') || head.startsWith(`{"type":"custom","customType":"${ENTRY}"`), (record) => void records.push(record));
+      sources.unshift(records);
+      from = records.find((record) => record.type === "session")?.parentSession;
+    }
+    const known = new Map<string, Saved>();
+    for (const { type, customType, data } of sources.flat()) if (type === "custom" && customType === ENTRY) known.set((data as Saved).id, data as Saved);
+    for (const child of this.children.values()) known.set(child.id, child);
+    const wanted = digest(brief);
+    for (const child of known.values()) {
+      if (child.brief !== wanted) continue;
+      const stop = this.children.has(child.id) ? child.stop : this.stopOf(child);
+      if (stop !== undefined) throw new StoppedBrief(child.name, stop);
+    }
+  }
+
   launch(request: LaunchRequest): Launched {
     const { pi, ctx } = this.live();
+    this.refuseStopped(request.prompt);
     const role = this.role(request.role);
     const cwd = path.resolve(ctx.cwd, request.cwd ?? ".");
     if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`cwd ${cwd} is not a directory.`);
@@ -219,6 +313,7 @@ export class Manager {
         state: "queued",
         passes: 0,
         startedAt: Date.now(),
+        brief: digest(request.prompt),
         spent: { turns: 0, usage: noUsage() },
         waiting: [request.prompt],
         watchers: 0,
@@ -234,12 +329,14 @@ export class Manager {
   /** Gives a child that is not at work a new pass in its own session. */
   resume(child: Child, message: string, against?: Child): void {
     this.role(child.role);
+    this.refuseStopped(message);
     child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${against.text ?? this.lastText(against)}` : message);
     this.enqueue(child);
   }
 
   /** Delivers a message by whatever way the child's state allows, and says which it was. */
   async steer(child: Child, message: string, now: boolean): Promise<string> {
+    this.refuseStopped(message);
     if (child.state === "queued") {
       child.waiting.push(message);
       return `${child.name} has not started yet. The message is added to its brief.`;
@@ -292,7 +389,7 @@ export class Manager {
     return this.render(child, chars);
   }
 
-  file(child: Child): string | undefined {
+  file(child: Saved): string | undefined {
     try {
       const name = fs.readdirSync(child.dir).find((n) => n.endsWith(`_${child.id}.jsonl`));
       return name && path.join(child.dir, name);
@@ -319,7 +416,11 @@ export class Manager {
       lines.push(`At work: ${phase}${doing ? `, ${doing}` : ""}.${unread ? ` ${unread} message(s) not read yet.` : ""}`);
     }
     if (ran.model !== child.model) lines.push(`It was started on ${child.model} and changed models on the way.`);
-    if (child.state === "failed" || child.state === "stopped") lines.push(`It ${child.state === "failed" ? "failed" : "was stopped"}: ${child.error ?? "no reason recorded"}. A message to it continues its session.`);
+    if (child.state === "failed" || child.state === "stopped") {
+      const end = `It ${child.state === "failed" ? "failed" : "was stopped"}: ${child.error ?? "no reason recorded"}.`;
+      // Behind a provider's stop a message would ask for the stopped request again.
+      lines.push(child.stop === undefined ? `${end} A message to it continues its session.` : end);
+    }
     const text = active(child) ? "" : (child.text ?? this.lastText(child));
     const file = this.file(child);
     if (text) lines.push(child.state === "done" ? "" : "Its last words:", shorten(text, chars, `whole answer at the end of ${file ?? "its session"}`));
@@ -429,7 +530,7 @@ export class Manager {
 
   private start(child: Child): void {
     const { pi, ctx } = this.live();
-    const prompt = child.waiting.join("\n\n");
+    const messages = child.waiting;
     child.waiting = [];
     child.state = "running";
     child.passes += 1;
@@ -437,9 +538,12 @@ export class Manager {
     delete child.text;
     this.save(child);
     try {
+      // While it stood in line, another child with the same brief can have ended by a stop.
+      for (const message of messages) this.refuseStopped(message);
       fs.mkdirSync(child.dir, { recursive: true });
-      child.pass = new Pass(this.launchOf(child, pi, ctx), prompt, () => this.changed(), (outcome) => this.end(child, outcome));
+      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome));
     } catch (error) {
+      if (error instanceof StoppedBrief) child.stop = error.stop;
       queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
     }
   }
@@ -461,7 +565,7 @@ export class Manager {
     if (ctx.isProjectTrusted() && fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push("--approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
-    return { args, cwd: child.cwd, env, stallMs: this.config.stallMinutes * 60_000 };
+    return { args, cwd: child.cwd, env, stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 
   private end(child: Child, outcome: Outcome): void {
@@ -470,9 +574,10 @@ export class Manager {
     child.state = outcome.state;
     child.text = outcome.text;
     child.endedAt = Date.now();
-    if (outcome.error) child.error = outcome.error;
     const ran = pass ? actual(child, pass) : child;
     if (pass) {
+      if (outcome.stop === undefined) delete child.stop;
+      else child.stop = outcome.stop;
       child.ran = ran;
       child.spent.turns += pass.spent.turns;
       addUsage(child.spent.usage, pass.spent.usage);
@@ -482,6 +587,7 @@ export class Manager {
       const { usage } = pass.spent;
       if (pass.spent.turns) this.write((pi) => pi.appendUsage({ kind: "subagent", provider: model.slice(0, slash), model: model.slice(slash + 1), usage, note: child.name }));
     }
+    if (outcome.error) child.error = afterStop(outcome.error, child.stop);
     this.save(child);
     const sessionFile = this.file(child);
     const ended: Ended = {
@@ -489,7 +595,7 @@ export class Manager {
       name: child.name,
       role: child.role,
       state: outcome.state,
-      ...(outcome.error === undefined ? {} : { error: outcome.error }),
+      ...(child.error === undefined ? {} : { error: child.error }),
       model: ran.model,
       effort: ran.effort,
       cwd: child.cwd,

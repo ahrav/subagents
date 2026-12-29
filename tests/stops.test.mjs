@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { test } from "node:test";
+import { stopWords } from "../src/stops.ts";
+import { Session, agent, call, script, sleep, until } from "./support/session.mjs";
+
+const STOP = "Provider stopped with: content_filtered";
+/** Holds a session behind a stop, as an extension that guards stops does: it takes each message, and it aborts each run that starts all the same. */
+const GUARD = `export default (pi) => {
+  const held = (ctx) => ctx.sessionManager.getBranch().filter((e) => e.type === "message" && e.message.role === "assistant" && e.message.stopReason !== "aborted").at(-1)?.message.stopReason === "error";
+  pi.on("input", (_e, ctx) => (held(ctx) ? { action: "handled" } : undefined));
+  for (const name of ["agent_start", "turn_start"]) pi.on(name, (_e, ctx) => void (held(ctx) && ctx.abort()));
+};`;
+const guarded = { extensions: { "guard.ts": GUARD }, roles: { lead: "---\ndescription: delegates\ntools: bash, Agent\n---\nDelegate." } };
+/** A child that a made stop ends at once. */
+const stopped = script({ error: STOP });
+const now = { run_in_background: false };
+
+async function run(name, options, body) {
+  await test(name, { timeout: 90_000 }, async () => {
+    const s = Session.start(options);
+    try {
+      await body(s);
+    } catch (error) {
+      error.message += `\nnotices: ${JSON.stringify(s.notices()).slice(0, 2000)}\nresults: ${JSON.stringify(s.results("Agent")).slice(0, 2000)}\nstderr: ${s.stderr.slice(-1000)}`;
+      throw error;
+    } finally {
+      await s.stop();
+    }
+  });
+}
+
+test("a provider's stop is told from an ordinary fault", () => {
+  const error = (errorMessage, rawStopReason) => ({ stopReason: "error", errorMessage, rawStopReason });
+  for (const text of [STOP, "Provider finish_reason: content_filter", "Provider stopped with: a_new_reason", "Response incomplete: content_filter", "Validation error: Output blocked by content filtering policy", "rate limit; stop_reason: MODEL____ARMOR", "The model refused to complete the request", "boom [Stopped by the provider for the request's content]"])
+    assert.equal(stopWords(error(text)), text);
+  assert.equal(stopWords(error("an explanation", "refusal")), "an explanation");
+  assert.equal(stopWords(error("", "refusal")), "it ended with the stop reason refusal");
+  for (const text of ["boom", "429 rate limit", "connect ECONNREFUSED 127.0.0.1:9", "NGHTTP2_REFUSED_STREAM", "Provider finish_reason: network_error", "Provider stopped with: malformed_function_call", "Request ended without a stop reason", "Validation error: field names are case-sensitive", undefined])
+    assert.equal(stopWords(error(text, "end_turn")), undefined, text);
+  assert.equal(stopWords({ stopReason: "stop", errorMessage: STOP }), undefined);
+  assert.equal(stopWords({ stopReason: "aborted", errorMessage: "This operation was aborted" }), undefined);
+});
+
+await run("a stop stays the reason where a waiting message or a grandchild wakes the child behind it", guarded, async (s) => {
+  const slow = script({ error: STOP, delayMs: 2500 });
+  await s.prompt({ tools: [
+    { name: "Agent", arguments: { description: "c", prompt: slow, name: "told" } },
+    { name: "Agent", arguments: { description: "c", prompt: script(agent(script({ text: "late", delayMs: 1500 })), { error: STOP }), name: "parent", subagent_type: "lead" } },
+  ] }, { text: "ok" });
+  await until(() => s.requests(1).length >= 2, "the first requests");
+  await s.prompt(call("steer_subagent", { agent_id: "told", message: "one more thing" }), { text: "ok" });
+  await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");
+  const said = s.notices().join("\n");
+  for (const name of ["told", "parent"]) assert.match(said, new RegExp(`name="${name}" state="failed"[^>]*>\\nIt failed: ${STOP}\\.`));
+  assert.doesNotMatch(said, /aborted/);
+});
+
+await run("behind a stop the result asks for no message, and a message that is taken leaves the words of the stop", guarded, async (s) => {
+  await s.prompt(agent(stopped, { name: "kid", ...now }), call("steer_subagent", { agent_id: "kid", message: "go on" }), call("get_subagent_result", { agent_id: "kid", wait: true }), agent(script({ error: "boom" }), { name: "other", ...now }), { text: "ok" });
+  await s.settled(1, 40_000);
+  const [first, other] = s.results("Agent").map((r) => r.text);
+  const after = s.results("get_subagent_result")[0].text;
+  assert.match(first, new RegExp(`It failed: ${STOP}\\.\\n`));
+  assert.match(after, new RegExp(`It failed: ${STOP}\\. After that: an extension of its session took the message, and no request went out\\.\\n`));
+  for (const text of [first, after]) assert.doesNotMatch(text, /continues its session/);
+  assert.match(other, /It failed: boom\. A message to it continues its session\./);
+  const file = fs.readFileSync((await s.rpc({ type: "get_state" })).data.sessionFile, "utf8");
+  const last = file.split("\n").filter((l) => l.includes('"customType":"subagents"') && l.includes('"name":"kid"')).map((l) => JSON.parse(l).data).at(-1);
+  assert.equal(last.stop, STOP);
+  assert.match(last.error, /content_filtered[^]*took the message/);
+});
+
+await run("a brief that a stop has ended does not go out again under any name, role or way", {}, async (s) => {
+  const other = script({ text: "fine" }, { text: "fine too" });
+  await s.prompt(
+    agent(stopped, { name: "kid", ...now }),
+    agent(stopped, { name: "kid", ...now }),
+    agent(` ${stopped}\n`, { name: "another", subagent_type: "scout", model: "gpt-one", ...now }),
+    agent(stopped, { pair: true, ...now }),
+    agent(other, { name: "good", ...now }),
+    agent(stopped, { resume: "good", ...now }),
+    call("steer_subagent", { agent_id: "good", message: stopped }),
+    { text: "ok" },
+  );
+  await s.settled(1, 40_000);
+  const results = s.results("Agent");
+  for (const { text, isError } of [results[1], results[2], results[3], results[5], ...s.results("steer_subagent")]) {
+    assert.ok(isError);
+    assert.match(text, /Nothing went out: the provider stopped this same brief in "kid" \(Provider stopped with: content_filtered\)/);
+  }
+  assert.match(results[4].text, /state="done"/);
+  assert.equal(s.requests(1).length, 2, "one request for the stopped brief and one for the other");
+});
+
+await run("a brief goes out again behind an ordinary fault, and behind a stop that an answer followed", { extensions: { "again.ts": `export default (pi) => pi.on("agent_before_settle", (e, ctx) => process.env.PI_SUBAGENTS_DEPTH && ctx.sessionManager.getBranch().at(-1)?.message?.errorMessage?.includes("content_filtered") ? { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true } : undefined);` } }, async (s) => {
+  const fault = script({ error: "boom" });
+  const cured = script({ error: STOP, times: 1 }, { text: "answered" });
+  await s.prompt(agent(cured, now), agent(cured, now), agent(fault, now), agent(fault, now), { text: "ok" });
+  await s.settled(1, 40_000);
+  const results = s.results("Agent").map((r) => r.text);
+  for (const text of results.slice(0, 2)) assert.match(text, /state="done"[^]*answered/);
+  for (const text of results.slice(2)) assert.match(text, /It failed: boom/);
+});
+
+await run("a call in line does not start once its brief was stopped", { config: { maxConcurrent: 1 } }, async (s) => {
+  const slow = script({ error: STOP, delayMs: 1000 });
+  await s.prompt({ tools: ["one", "two"].map((name) => ({ name: "Agent", arguments: { description: "c", prompt: slow, name } })) }, { text: "ok" });
+  await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");
+  assert.match(s.notices().join("\n"), /name="two" state="failed"[^]*Nothing went out: the provider stopped this same brief in "one"/);
+  assert.equal(s.requests(1).length, 1);
+});
+
+await test("the next run, another branch, a fork and the run behind a kill know the stopped brief", { timeout: 120_000 }, async (t) => {
+  const back = `export default (pi) => pi.registerCommand("back", { description: "b", handler: async (id, ctx) => void (await ctx.navigateTree(id)) });`;
+  let s = Session.start({ extensions: { "back.ts": back } });
+  t.after(() => s.stop());
+  const refused = async (what) => {
+    const before = s.requests(1).length;
+    const seen = s.results("Agent").length;
+    await s.prompt(agent(stopped, { name: "new", ...now }), { text: "ok" });
+    await until(() => s.results("Agent").length > seen, what);
+    assert.match(s.results("Agent").at(-1).text, /Nothing went out: the provider stopped this same brief/, what);
+    assert.equal(s.requests(1).length, before, what);
+  };
+  await s.prompt({ text: "a first turn" });
+  await s.settled(1);
+  await s.prompt(agent(stopped, { name: "kid", ...now }), { text: "ok" });
+  await s.settled(2);
+  await s.stop({ keep: true });
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  await refused("the next run");
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  // The branch leaves the session ahead of the first call, so the run after it does not find the child there.
+  await s.rpc({ type: "prompt", message: `/back ${messages[1].entryId}` });
+  await s.prompt({ text: "another branch" });
+  await s.settled(2);
+  await s.stop({ keep: true });
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  await s.prompt(call("get_subagent_result", {}), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("get_subagent_result")[0].text, /No subagent has been started/);
+  await refused("another branch");
+  // The fork begins ahead of the call, so its own file has no word of the child.
+  await s.rpc({ type: "fork", entryId: messages[1].entryId });
+  const forked = (await s.rpc({ type: "get_state" })).data.sessionFile;
+  assert.ok(!fs.readFileSync(forked, "utf8").includes('"customType":"subagents"'));
+  await refused("the fork");
+  await s.stop();
+
+  // Behind the stop this child waits for its next try, and its parent goes without a word.
+  s = Session.start();
+  const twice = script({ error: STOP, times: 1 }, { hang: true });
+  fs.writeFileSync(path.join(s.agentDir, "extensions/again.ts"), `export default (pi) => pi.on("agent_before_settle", (e) => process.env.PI_SUBAGENTS_DEPTH ? { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true } : undefined);`);
+  await s.prompt(agent(twice, { name: "kid" }), { text: "ok" });
+  await until(() => s.requests(1).length === 2, "the second try");
+  s.child.kill("SIGKILL");
+  await s.stop({ keep: true });
+  await sleep(1000);
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  const before = s.requests(1).length;
+  await s.prompt(call("get_subagent_result", { agent_id: "kid" }), agent(twice, now), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("get_subagent_result")[0].text, /was stopped: Provider stopped with: content_filtered\. After that: the main session ended\.\n/);
+  assert.match(s.results("Agent")[0].text, /Nothing went out/);
+  assert.equal(s.requests(1).length, before);
+});
+
+await run("a slow start outlasts a message that an extension takes", { extensions: { "slow.ts": `const wait = () => new Promise((r) => setTimeout(r, 7000));
+export default (pi) => { if (!process.env.PI_SUBAGENTS_DEPTH) return;
+  pi.on("input", async (e) => { if (e.text.includes("HOLD")) return { action: "handled" }; if (e.text.includes("slow-input")) await wait(); });
+  let brief = "";
+  pi.on("before_agent_start", async (e) => { brief = e.prompt ?? ""; if (brief.includes("slow-start")) await wait(); });
+  pi.on("agent_start", async () => { if (brief.includes("slow-run")) await wait(); }); };` } }, async (s) => {
+  const names = ["slow-input", "slow-start", "slow-run"];
+  await s.prompt({ tools: names.map((name) => ({ name: "Agent", arguments: { description: "c", prompt: `${name}\n${script({ text: "answered" })}`, name } })) }, call("bash", { command: "sleep 1.5" }), { tools: names.map((agent_id) => ({ name: "steer_subagent", arguments: { agent_id, message: "HOLD" } })) }, { text: "ok" });
+  await until(() => s.notices().join("").match(/<subagent /g)?.length === 3, "each result", 30_000);
+  for (const { text } of s.results("steer_subagent")) assert.match(text, /took the message for itself/);
+  for (const name of names) assert.match(s.notices().join("\n"), new RegExp(`name="${name}" state="done"`));
+});
