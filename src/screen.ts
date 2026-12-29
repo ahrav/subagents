@@ -434,7 +434,8 @@ export class Screen implements Component, Focusable {
       const bar = row.text === "" ? " " : row.step === selected && this.reading ? theme.fg("accent", "▎") : matches?.has(row.step) ? theme.fg("warning", "▎") : " ";
       lines.push(`${bar} ${row.text}`);
     }
-    if (rows.length === 0) lines.push(theme.fg("dim", child.state === "queued" ? "  It starts when a place is free." : child.state === "running" ? "  It is starting." : "  Its session file is gone."));
+    const empty = child.state === "queued" ? "  It starts when a place is free." : child.state === "running" ? "  It is starting." : "  Its session file is gone.";
+    if (rows.length === 0) lines.push(theme.fg("dim", truncateToWidth(empty, width, "…")));
     const free = height - lines.length;
     if (live.length && free > 0) lines.push(...(live.length > free ? ["", ...live.slice(live.length - free + 1)] : live));
     return { lines, rows, at, ribbon: ribbonRow };

@@ -45,17 +45,24 @@ const CHECKS: { [K in keyof Config]: [(value: unknown) => value is Config[K], st
   ],
 };
 
-/** Reads `subagents.json`. A key that is unknown or malformed keeps its default and is named in `problems`. */
-export function parseConfig(text: string, file: string): { config: Config; problems: string[] } {
+/** `blocked` says why no child may start: the settings are there, and which extensions they allow in a child is not known. */
+export interface Loaded {
+  config: Config;
+  problems: string[];
+  blocked?: string;
+}
+
+/** Reads `subagents.json`. A key that is unknown or malformed keeps its default and is named in `problems`; a malformed `extensions` blocks too. */
+export function parseConfig(text: string, file: string): Loaded {
   const problems: string[] = [];
   const config: Config = { ...DEFAULTS };
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    return { config, problems: [`${file}: ${(error as Error).message}`] };
+    return blocked(`${file}: ${(error as Error).message}`);
   }
-  if (!isObject(raw)) return { config, problems: [`${file}: expected an object`] };
+  if (!isObject(raw)) return blocked(`${file}: expected an object`);
   const take = <K extends keyof Config>(key: K, value: unknown): void => {
     const [check, expected] = CHECKS[key];
     if (check(value)) config[key] = value;
@@ -65,16 +72,20 @@ export function parseConfig(text: string, file: string): { config: Config; probl
     if (Object.hasOwn(CHECKS, key)) take(key as keyof Config, value);
     else problems.push(`${file}: unknown key "${key}"`);
   }
-  return { config, problems };
+  const unknown = Object.hasOwn(raw, "extensions") && !CHECKS.extensions[0](raw.extensions);
+  return { config, problems, ...(unknown ? { blocked: `${file}: "extensions" must be ${CHECKS.extensions[1]}` } : {}) };
 }
 
-export function loadConfig(agentDir: string): { config: Config; problems: string[] } {
+const blocked = (why: string): Loaded => ({ config: { ...DEFAULTS }, problems: [why], blocked: why });
+
+export function loadConfig(agentDir: string): Loaded {
   const file = path.join(agentDir, "subagents.json");
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
-  } catch {
-    return { config: { ...DEFAULTS }, problems: [] };
+  } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    return code === "ENOENT" ? { config: { ...DEFAULTS }, problems: [] } : blocked(`${file} cannot be read: ${message}`);
   }
   const loaded = parseConfig(text, file);
   if (loaded.config.extensions !== "all") {

@@ -14,11 +14,14 @@ export function refOf(model: AnyModel): string {
   return `${model.provider}/${model.id}`;
 }
 
+/** The prefix of an id that says where its requests may go. */
+const ROUTE = /^(global|us|eu|apac|jp|au)\./;
+
 /** Drops the routing prefix and the vendor segment: `global.openai.gpt-6.2-astra` becomes `gpt-6.2-astra`. */
 export function baseName(id: string): string {
   return id
     .toLowerCase()
-    .replace(/^(global|us|eu|apac|jp|au)\./, "")
+    .replace(ROUTE, "")
     .replace(/^@?[a-z0-9-]*\//, "")
     .replace(/^(anthropic|openai|amazon|google|xai|x-ai|zai|z-ai|moonshotai|moonshot|deepseek|qwen|mistral|meta)[./]/, "");
 }
@@ -66,33 +69,37 @@ function preferred(models: AnyModel[], provider: string | undefined): AnyModel {
 
 /**
  * Finds the one model `text` names among `usable`: by `provider/id`, by id, by base name, then by a part of the base name.
- * Two routes to the same model count as one. A text that fits several models throws with their names. A name ahead of a slash holds: it is the provider,
- * or the lab in the id of a route, and the brief goes to no other one.
+ * Two routes to the same model count as one. A text that fits several models throws with their names. A name ahead of the first slash is the provider,
+ * and the brief goes to no other one. A route in the id, such as `us.` or `azure/`, holds in the same way. A text without a slash names no provider: with `near` it
+ * can only be a model of `provider`.
  */
-export function findModel(usable: readonly AnyModel[], text: string, provider?: string): AnyModel {
-  const exact = usable.filter((m) => refOf(m) === text || m.id === text);
-  if (exact.length) return preferred(exact, provider);
+export function findModel(usable: readonly AnyModel[], text: string, provider?: string, near = false): AnyModel {
+  const whole = usable.find((m) => refOf(m) === text);
+  if (whole) return whole;
   const slash = text.indexOf("/");
   const place = slash === -1 ? undefined : text.slice(0, slash).toLowerCase();
-  const open = place === undefined ? usable : usable.filter((m) => m.provider.toLowerCase() === place || m.id.toLowerCase().startsWith(`${place}/`));
-  const wanted = loose(baseName(text.slice(slash + 1)));
-  const named = open.filter((m) => loose(baseName(m.id)) === wanted);
+  const open = usable.filter((m) => (place === undefined ? !near || m.provider === provider : m.provider.toLowerCase() === place));
+  const exact = open.filter((m) => m.id === text);
+  if (exact.length) return preferred(exact, provider);
+  const id = text.slice(slash + 1).toLowerCase();
+  const wanted = ROUTE.test(id) || id.includes("/") ? "" : loose(baseName(id));
+  const named = open.filter((m) => loose(m.id) === loose(id) || loose(baseName(m.id)) === wanted);
   if (named.length) return preferred(named, provider);
   const partial = wanted ? open.filter((m) => loose(baseName(m.id)).includes(wanted)) : [];
   const names = [...new Map(partial.map((m) => [loose(baseName(m.id)), baseName(m.id)])).values()];
   if (names.length === 1) return preferred(partial, provider);
   if (names.length > 1) throw new Error(`Model "${text}" fits several: ${names.join(", ")}. Name one.`);
-  const all = [...new Set(usable.map((m) => (place === undefined ? baseName(m.id) : refOf(m))))].sort();
+  const all = [...new Set(usable.map((m) => (place === undefined && !near ? baseName(m.id) : refOf(m))))].sort();
   throw new Error(`Model "${text}" is unavailable here. Available: ${all.join(", ") || "none"}.`);
 }
 
 /** The first of `names` that is usable and whose family is outside `avoid`. */
-export function firstModel(usable: readonly AnyModel[], names: readonly string[], provider?: string, avoid: ReadonlySet<string> = new Set()): (ModelRequest & { model: AnyModel }) | undefined {
+export function firstModel(usable: readonly AnyModel[], names: readonly string[], provider?: string, avoid: ReadonlySet<string> = new Set(), near = false): (ModelRequest & { model: AnyModel }) | undefined {
   for (const name of names) {
     const request = parseModelRequest(name);
     let model: AnyModel;
     try {
-      model = findModel(usable, request.text, provider);
+      model = findModel(usable, request.text, provider, near);
     } catch {
       continue;
     }

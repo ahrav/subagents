@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ChildRef, Details } from "./protocol.ts";
 
 export const NOTICE = "subagents-notice";
 
@@ -6,6 +7,8 @@ export interface Notice {
   id: string;
   /** Renders the notice in at most about `chars` characters. */
   render(chars: number): string;
+  /** The child whose result it is. A wait has none. */
+  about?(): ChildRef;
 }
 
 const BATCH_MS = 100;
@@ -58,8 +61,14 @@ export class Inbox {
     this.schedule();
   }
 
-  withdraw(id: string): void {
-    this.notices.delete(id);
+  /** True where the notice was still here. */
+  withdraw(id: string): boolean {
+    return this.notices.delete(id);
+  }
+
+  /** Keeps notices until the user's next message. */
+  hold(): void {
+    this.held = true;
   }
 
   started(): void {
@@ -77,12 +86,12 @@ export class Inbox {
   }
 
   /** Removes and returns everything held, as one message. */
-  take(): { customType: string; content: string; display: true } | undefined {
+  take(): { customType: string; content: string; display: true; details: Details } | undefined {
     if (this.notices.size === 0 || this.held) return undefined;
     const notices = [...this.notices.values()];
     this.notices.clear();
     const share = shareOf(notices.length, this.ctx?.getContextUsage());
-    return { customType: NOTICE, content: notices.map((n) => n.render(share)).join("\n\n"), display: true };
+    return { customType: NOTICE, content: notices.map((n) => n.render(share)).join("\n\n"), display: true, details: { children: notices.flatMap((n) => n.about?.() ?? []) } };
   }
 
   private schedule(): void {

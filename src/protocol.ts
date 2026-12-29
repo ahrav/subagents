@@ -2,14 +2,66 @@ import type { Usage } from "@earendil-works/pi-ai";
 
 /** Set in each child process to its depth below the main session, counted from 1. */
 export const DEPTH_ENV = "PI_SUBAGENTS_DEPTH";
+/** Set in each child process to the id of the session that started it. */
+export const PARENT_ENV = "PI_SUBAGENT_PARENT_SESSION";
 
 /**
  * Other extensions meet this one on `pi.events`.
  * `subagents:roles` carries an array of directories; a listener adds the directory of its role files while the event is being emitted.
- * `subagents:ended` carries an `Ended` record each time a subagent's pass is over.
+ * `subagents:begun` carries a `Begun` record each time a pass is put in line, ahead of its start and of the tool's result.
+ * `subagents:told` carries a `Told` record behind a message that the user sent by the screen or by `/subagents tell`.
+ * `subagents:ended` carries an `Ended` record each time a subagent's pass is over. So is that of a subagent that ended in line.
  */
 export const ROLES_EVENT = "subagents:roles";
+export const BEGUN_EVENT = "subagents:begun";
+export const TOLD_EVENT = "subagents:told";
 export const ENDED_EVENT = "subagents:ended";
+
+/** One child as a tool result, a notice and an event name it. */
+export interface ChildRef {
+  id: string;
+  name: string;
+  state: "queued" | "running" | "done" | "failed" | "stopped";
+  /** Which pass that is, counted from 1. In line it is the one that comes. */
+  pass: number;
+}
+
+/** What `details` of the results of the `Agent` tools and of a notice hold. */
+export interface Details {
+  children: ChildRef[];
+  /** What a message became, or a stop. */
+  became?: Became;
+}
+
+/** `read` at the next step or at once, added to the `brief` of a child in line, `resumed` as a new pass, `taken` by an extension of the child, `stopped`. */
+export type Became = "read" | "brief" | "resumed" | "taken" | "stopped";
+
+export interface Begun {
+  id: string;
+  name: string;
+  role: string;
+  /** What it does, in the few words of the call. */
+  label: string;
+  /** `provider/id`, and the level. */
+  model: string;
+  effort: string;
+  cwd: string;
+  /** The folder of its session file, whose name ends with `_<id>.jsonl`. pi makes the file at the first start. */
+  dir: string;
+  sessionFile?: string;
+  /** Which pass comes, counted from 1. */
+  pass: number;
+  /** The whole text that the child gets. */
+  task: string;
+  /** The id of the tool call. Absent where the user did it. */
+  call?: string;
+}
+
+export interface Told {
+  id: string;
+  became: Became;
+  bytes: number;
+}
 
 export interface Ended {
   id: string;

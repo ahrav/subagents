@@ -1,4 +1,4 @@
-import type { Usage } from "@earendil-works/pi-ai";
+import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
 import { REPORT_KEY, addUsage, noUsage, parseReport } from "./protocol.ts";
 import { type Ended, standingStop } from "./stops.ts";
@@ -12,13 +12,22 @@ export interface Launch {
   stallMs: number;
   /** The words of a provider's stop at which the child's former pass ended. */
   stop?: string;
+  /** What the child's session is called. It goes over the pipe, since a command line can be read by every user of the host. */
+  title: string;
+  /** Says why nothing may go to the model that the child runs on, by what the session allows now. */
+  refuses(there: Place | undefined): Promise<string | undefined>;
 }
+
+/** Where a child's requests go. An extension can put a model of one name at another address, and it can change the model on the way. */
+export type Place = Pick<Model<Api>, "provider" | "id" | "baseUrl">;
 
 /** How one pass ended. `text` is the child's last answer, partial when the pass failed. */
 export interface Outcome {
   state: "done" | "failed" | "stopped";
   text: string;
   error?: string;
+  /** What went wrong behind a whole answer. */
+  note?: string;
   /** The words of a provider's stop that no answer has followed. */
   stop?: string;
 }
@@ -63,7 +72,7 @@ const TYPE = /^\{"type":"([a-z_]+)"/;
 const ROLE = /^\{"type":"message_(start|end)","message":\{"role":"([A-Za-z]+)"/;
 /** pi writes the request's id ahead of the type. */
 const RESPONSE = /^\{("id":"[^"]*",)?"type":"response"/;
-const WANTED = new Set(["turn_start", "agent_settled", "auto_retry_start", "compaction_start", "compaction_end", "extension_ui_request"]);
+const WANTED = new Set(["turn_start", "agent_settled", "auto_retry_start", "compaction_start", "compaction_end", "extension_ui_request", "extension_error"]);
 
 export function wantsLine(head: string): boolean {
   if (RESPONSE.test(head)) return true;
@@ -118,7 +127,10 @@ export class Pass {
   private readonly onChange: () => void;
   private readonly onEnd: (outcome: Outcome) => void;
   private readonly onAnswer: () => void;
+  private readonly refuses: Launch["refuses"];
   private readonly watch: NodeJS.Timeout;
+  /** Resolves when the brief is on its way. A message that comes earlier waits for it. */
+  private readonly briefed: Promise<void>;
   private last: AssistantMessage | undefined;
   private earlierText = "";
   private outcome: Outcome | undefined;
@@ -132,12 +144,14 @@ export class Pass {
   private quietSince = Date.now();
   private seenBytes = 0;
   private watchers = 0;
+  private threw = { times: 0, first: "" };
 
   constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: () => void = () => {}) {
     this.onAnswer = onAnswer;
     this.onChange = onChange;
     this.onEnd = onEnd;
     this.byProvider = launch.stop;
+    this.refuses = launch.refuses;
     this.process = new PiProcess({
       args: launch.args,
       cwd: launch.cwd,
@@ -149,7 +163,39 @@ export class Pass {
     });
     this.watch = setInterval(() => this.checkStall(launch.stallMs), Math.min(WATCH_MS, launch.stallMs));
     this.watch.unref();
-    void this.submit({ type: "prompt", message: prompt }).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
+    this.briefed = this.brief(launch, prompt);
+  }
+
+  /** Sends the brief once the child has said where its model is. Resolves when the brief is on its way, or when none goes out. */
+  private async brief({ title }: Launch, prompt: string): Promise<void> {
+    // A run that an extension of the child starts by itself does not end the pass ahead of the brief.
+    this.open += 1;
+    try {
+      const [why] = await Promise.all([this.refusal(), this.process.request({ type: "set_session_name", name: title })]);
+      if (why) return this.fail(`its brief did not go out. ${why}`);
+      if (this.outcome) return;
+      void this.submit({ type: "prompt", message: prompt }).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
+    } catch (error) {
+      // Where the process has ended, its exit says more.
+      if (this.process.running) this.fail(`it did not accept its brief: ${(error as Error).message}`);
+    } finally {
+      this.open -= 1;
+    }
+  }
+
+  /** Asks the child where its model is, and the session whether something may go there. */
+  private async refusal(): Promise<string | undefined> {
+    let there: Place | undefined;
+    await this.process.request({ type: "get_state" }, (data) => (there = (data as { model?: Place }).model));
+    return this.refuses(there);
+  }
+
+  /** Throws where the session may not send to the child's model as it is now. A child that has ended is no error here. */
+  private async allow(): Promise<void> {
+    await this.briefed;
+    if (this.outcome) return;
+    const why = await this.refusal().catch(() => undefined);
+    if (why) throw new Error(`Nothing was sent. ${why}`);
   }
 
   get pid(): number | undefined {
@@ -170,8 +216,11 @@ export class Pass {
     };
   }
 
-  /** Hands the child a message for its next step. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
+  /** Hands the child a message for its next step, where the session may send to its model. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
   async steer(message: string): Promise<"read" | "taken" | "over"> {
+    if (this.outcome) return "over";
+    await this.allow();
+    // The pass can have ended meanwhile, and its process still be there.
     if (this.outcome) return "over";
     this.progress.unread += 1;
     this.onChange();
@@ -187,6 +236,7 @@ export class Pass {
 
   /** Cuts the child's current step short and gives it the message at once. */
   async interrupt(message: string): Promise<"read" | "taken" | "over"> {
+    await this.allow();
     if (this.outcome) return "over";
     this.open += 1;
     try {
@@ -247,6 +297,12 @@ export class Pass {
     this.process.kill();
   }
 
+  /** What extensions of the child threw, in one line. */
+  get faults(): string | undefined {
+    const { times, first } = this.threw;
+    return times ? `An extension of its session failed ${times === 1 ? "once" : `${times} times, first`}: ${first}` : undefined;
+  }
+
   private report(text: unknown): void {
     const report = parseReport(text);
     if (report?.type === "usage") addUsage(this.spent.usage, report.usage);
@@ -298,6 +354,10 @@ export class Pass {
         if (DIALOGS.has(String(record.method))) this.process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
         else if (record.method === "setStatus" && record.statusKey === REPORT_KEY) this.report(record.statusText);
         return;
+      case "extension_error":
+        this.threw.first ||= `${String(record.extensionPath).split("/").at(-1)}, ${String(record.event)}: ${String(record.error).slice(0, 300)}`;
+        this.threw.times += 1;
+        break;
       case "agent_settled":
         this.settled = true;
         this.enter("waiting");
@@ -354,10 +414,13 @@ export class Pass {
 
   private exit(exit: Exit): void {
     clearInterval(this.watch);
+    const how = exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`;
+    if (this.outcome?.state === "done" && exit.code !== 0) this.outcome.note = `Its answer is whole, and its process then ended with ${how}${exit.stderr ? `: ${exit.stderr.slice(-300)}` : ""}.`;
     if (!this.outcome) {
-      const how = exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`;
       this.outcome = { state: "failed", text: this.last ? textOf(this.last) || this.earlierText : "", error: `its process ended with ${how}${exit.stderr ? `: ${exit.stderr.slice(-1500)}` : ""}` };
     }
+    const { unread } = this.progress;
+    if (unread && this.outcome.state !== "done") this.outcome.note = `${unread} message(s) to it were not read.`;
     this.onEnd({ ...this.outcome, ...(this.byProvider === undefined ? {} : { stop: this.byProvider }) });
   }
 }

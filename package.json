@@ -12,10 +12,7 @@
   "files": ["src", "agents", "README.md", "LICENSE"],
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "bench": "node evals/bench.mjs",
-    "bench:ui": "node evals/ui-bench.mjs",
-    "eval": "node evals/run.mjs"
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

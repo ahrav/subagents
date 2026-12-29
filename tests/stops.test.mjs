@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { stopWords } from "../src/stops.ts";
-import { Session, agent, call, script, sleep, until } from "./support/session.mjs";
+import { Session, agent, call, run, script, sleep, until } from "./support/session.mjs";
 
 const STOP = "Provider stopped with: content_filtered";
 /** Holds a session behind a stop, as an extension that guards stops does: it takes each message, and it aborts each run that starts all the same. */
@@ -19,20 +19,6 @@ const AGAIN = `export default (pi) => pi.on("agent_before_settle", (e, ctx) => p
 const stopped = script({ error: STOP });
 const now = { run_in_background: false };
 
-async function run(name, options, body) {
-  await test(name, { timeout: 90_000 }, async () => {
-    const s = Session.start(options);
-    try {
-      await body(s);
-    } catch (error) {
-      error.message += `\nnotices: ${JSON.stringify(s.notices()).slice(0, 2000)}\nresults: ${JSON.stringify(s.results("Agent")).slice(0, 2000)}\nstderr: ${s.stderr.slice(-1000)}`;
-      throw error;
-    } finally {
-      await s.stop();
-    }
-  });
-}
-
 test("a provider's stop is told from an ordinary fault", () => {
   const error = (errorMessage, rawStopReason) => ({ stopReason: "error", errorMessage, rawStopReason });
   for (const text of [STOP, "Provider finish_reason: content_filter", "Provider stopped with: a_new_reason", "Response incomplete: content_filter", "Validation error: Output blocked by content filtering policy", "rate limit; stop_reason: MODEL____ARMOR", "The model refused to complete the request", "boom [Stopped by the provider for the request's content]"])
@@ -46,20 +32,25 @@ test("a provider's stop is told from an ordinary fault", () => {
 });
 
 await run("a stop stays the reason where a waiting message or a grandchild wakes the child behind it", guarded, async (s) => {
-  const slow = script({ error: STOP, delayMs: 2500 });
+  s.lost = ["told 1", "parent 1"];
+  const slow = script({ error: STOP, delayMs: 4000 });
   await s.prompt({ tools: [
     { name: "Agent", arguments: { description: "c", prompt: slow, name: "told" } },
     { name: "Agent", arguments: { description: "c", prompt: script(agent(script({ text: "late", delayMs: 1500 })), { error: STOP }), name: "parent", subagent_type: "lead" } },
   ] }, { text: "ok" });
   await until(() => s.requests(1).length >= 2, "the first requests");
   await s.prompt(call("steer_subagent", { agent_id: "told", message: "one more thing" }), { text: "ok" });
+  await until(() => s.results("steer_subagent").length === 1, "the message");
+  assert.match(s.results("steer_subagent")[0].text, /reads the message at its next step/);
   await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");
   const said = s.notices().join("\n");
   for (const name of ["told", "parent"]) assert.match(said, new RegExp(`name="${name}" state="failed"[^>]*>\\nIt failed: ${STOP}\\.`));
   assert.doesNotMatch(said, /aborted/);
+  assert.equal(s.requests(2).length, 1, "the grandchild ran");
 });
 
 await run("behind a stop the result asks for no message, and a message that is taken leaves the words of the stop", guarded, async (s) => {
+  s.lost = ["kid 1", "kid 2", "other 1"];
   await s.prompt(agent(stopped, { name: "kid", ...now }), call("steer_subagent", { agent_id: "kid", message: "go on" }), call("get_subagent_result", { agent_id: "kid", wait: true }), agent(script({ error: "boom" }), { name: "other", ...now }), { text: "ok" });
   await s.settled(1, 40_000);
   const [first, other] = s.results("Agent").map((r) => r.text);
@@ -75,6 +66,7 @@ await run("behind a stop the result asks for no message, and a message that is t
 });
 
 await run("a brief that a stop has ended does not go out again under any name, role or way", {}, async (s) => {
+  s.lost = ["kid 1"];
   const other = script({ text: "fine" }, { text: "fine too" });
   await s.prompt(
     agent(stopped, { name: "kid", ...now }),
@@ -94,9 +86,11 @@ await run("a brief that a stop has ended does not go out again under any name, r
   }
   assert.match(results[4].text, /state="done"/);
   assert.equal(s.requests(1).length, 2, "one request for the stopped brief and one for the other");
+  s.fails(5, /^Nothing went out/);
 });
 
 await run("a brief goes out again behind an ordinary fault, and behind a stop that an answer followed", { extensions: { "again.ts": AGAIN } }, async (s) => {
+  s.lost = ["worker-3 1", "worker-4 1"];
   const fault = script({ error: "boom" });
   const cured = script({ error: STOP, times: 1 }, { text: "answered" });
   await s.prompt(agent(cured, now), agent(cured, now), agent(fault, now), agent(fault, now), { text: "ok" });
@@ -107,6 +101,7 @@ await run("a brief goes out again behind an ordinary fault, and behind a stop th
 });
 
 await run("a stopped message bars that message and not the brief that was answered before it", guarded, async (s) => {
+  s.lost = ["kid 2", "kid 3", "at-work 1"];
   const brief = script({ text: "answered" });
   const slow = script(call("bash", { command: "sleep 3" }), { text: "answered" });
   const told = script({ error: "Provider stopped with: a_new_reason" });
@@ -138,9 +133,11 @@ await run("a stopped message bars that message and not the brief that was answer
   assert.match(read.text, /reads the message at its next step/);
   assert.match(s.results("get_subagent_result")[1].text, /It failed: Provider stopped with: a_new_reason/);
   assert.match(newer.text, /stopped this same brief in "at-work"/);
+  s.fails(3, /^Nothing went out/);
 });
 
 await run("a message that was answered bars nobody behind a later stop, and one that no answer followed does", guarded, async (s) => {
+  s.lost = ["kid 2", "at-work 1", "asked-early 1"];
   const step = call("bash", { command: "true" });
   const other = script({ text: "fine" }, { text: "went on" }, { text: "went on again" });
   const waits = (agent_id) => call("get_subagent_result", { agent_id, wait: true });
@@ -173,9 +170,11 @@ await run("a message that was answered bars nobody behind a later stop, and one 
   const told = s.results("steer_subagent").map((r) => r.text);
   for (const text of told.slice(1, 3)) assert.match(text, /reads the message at its next step/);
   assert.match(told[5], /stopped this same brief in "asked-early"/);
+  s.fails(1, /^Nothing went out/);
 });
 
 await run("while a stopped child is still being sent again, its brief waits for the answer", { config: { maxConcurrent: 2 }, extensions: { "again.ts": AGAIN } }, async (s) => {
+  s.lost = ["in-line 1"];
   const twice = script({ error: STOP, times: 1 }, { text: "answered", delayMs: 6000 });
   await s.prompt({ tools: [["kid", twice], ["filler", script({ text: "short", delayMs: 3000 })], ["in-line", twice]].map(([name, prompt]) => ({ name: "Agent", arguments: { description: "c", prompt, name } })) }, { text: "ok" });
   await until(() => s.requests(1).length === 3, "the second try");
@@ -185,12 +184,15 @@ await run("while a stopped child is still being sent again, its brief waits for 
   assert.equal(s.requests(1).length, 3);
   await until(() => /name="kid" state="done"[^]*answered/.test(s.notices().join("\n")), "the answer");
   assert.match(s.notices().join("\n"), /name="in-line" state="failed"[^]*"kid" is still at work on it/);
+  assert.match(s.notices().join("\n"), /name="filler" state="done"[^>]*>\nshort/);
   await s.prompt(agent(twice, { name: "late", ...now }), { text: "ok" });
   await until(() => s.results("Agent").length === 5, "the call behind the answer", 30_000);
   assert.match(s.results("Agent").at(-1).text, /name="late" state="done"/);
+  s.fails(1, /^Nothing went out/);
 });
 
 await run("a call in line does not start once its brief was stopped", { config: { maxConcurrent: 1 } }, async (s) => {
+  s.lost = ["one 1", "two 1"];
   const slow = script({ error: STOP, delayMs: 1000 });
   await s.prompt({ tools: ["one", "two"].map((name) => ({ name: "Agent", arguments: { description: "c", prompt: slow, name } })) }, { text: "ok" });
   await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");
@@ -201,7 +203,7 @@ await run("a call in line does not start once its brief was stopped", { config: 
 await test("the next run, another branch, a fork and the run behind a kill know the stopped brief", { timeout: 120_000 }, async (t) => {
   const back = `export default (pi) => pi.registerCommand("back", { description: "b", handler: async (id, ctx) => void (await ctx.navigateTree(id)) });`;
   let s = Session.start({ extensions: { "back.ts": back } });
-  t.after(() => s.stop());
+  t.after(() => s.child.kill("SIGKILL"));
   const refused = async (what) => {
     const before = s.requests(1).length;
     const seen = s.results("Agent").length;
@@ -209,10 +211,14 @@ await test("the next run, another branch, a fork and the run behind a kill know 
     await until(() => s.results("Agent").length > seen, what);
     assert.match(s.results("Agent").at(-1).text, /Nothing went out: the provider stopped this same brief/, what);
     assert.equal(s.requests(1).length, before, what);
+    s.expected = [[(s.expected[0]?.[0] ?? 0) + 1, /^Nothing went out/]];
+    // A fork or another branch in the middle of the run would cut it short.
+    await s.idle();
   };
   await s.prompt({ text: "a first turn" });
   await s.settled(1);
   await s.prompt(agent(stopped, { name: "kid", ...now }), { text: "ok" });
+  s.lost = ["kid 1"];
   await s.settled(2);
   await s.stop({ keep: true });
   s = Session.start({ dir: s.dir, args: ["--continue"] });
@@ -241,16 +247,122 @@ await test("the next run, another branch, a fork and the run behind a kill know 
   fs.writeFileSync(path.join(s.agentDir, "extensions/again.ts"), `export default (pi) => pi.on("agent_before_settle", (e) => process.env.PI_SUBAGENTS_DEPTH ? { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true } : undefined);`);
   await s.prompt(agent(twice, { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 2, "the second try");
-  s.child.kill("SIGKILL");
+  s.lost = ["kid 1"];
+  await s.kill();
   await s.stop({ keep: true });
   await sleep(1000);
   s = Session.start({ dir: s.dir, args: ["--continue"] });
   const before = s.requests(1).length;
+  await s.rpc({ type: "get_state" });
+  await sleep(500);
+  assert.equal(s.count("agent_start"), 0, "the run begins with the user's word");
   await s.prompt(call("get_subagent_result", { agent_id: "kid" }), agent(twice, now), { text: "ok" });
   await s.settled(1);
+  s.lost = ["kid 1"];
   assert.match(s.results("get_subagent_result")[0].text, /was stopped: Provider stopped with: content_filtered\. After that: the main session ended\.\n/);
+  assert.deepEqual(s.notices().map((text) => /name="kid" state="stopped"/.test(text)), [true], "the word that the killed run could not give");
   assert.match(s.results("Agent")[0].text, /Nothing went out/);
+  s.fails(1, /^Nothing went out/);
   assert.equal(s.requests(1).length, before);
+  await s.stop();
+});
+
+await test("a stop stays known where another branch or a fork goes on from a point ahead of it", { timeout: 120_000 }, async (t) => {
+  const back = `export default (pi) => pi.registerCommand("back", { description: "b", handler: async (id, ctx) => void (await ctx.navigateTree(id)) });`;
+  let s = Session.start({ extensions: { "back.ts": back } });
+  t.after(() => s.child.kill("SIGKILL"));
+  const lose = script({ error: STOP });
+  const tell = (message) => call("Agent", { description: "x", resume: "kid", prompt: message, ...now });
+  const refused = async (what) => {
+    const seen = s.results("Agent").length;
+    await s.prompt(agent(lose, { name: "new", ...now }), tell(lose), { text: "ok" });
+    await until(() => s.results("Agent").length === seen + 2, what);
+    for (const { text } of s.results("Agent").slice(-2)) assert.match(text, /^Nothing went out: the provider stopped this same brief in "kid"/, what);
+    s.fails(2, /^Nothing went out/);
+    await s.idle();
+  };
+  await s.prompt(agent(script({ text: "answered" }), { name: "kid", ...now }), { text: "ok" });
+  await s.settled(1);
+  await s.prompt(tell(lose), { text: "ok" });
+  await s.settled(2);
+  s.lost = ["kid 2"];
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  await s.rpc({ type: "prompt", message: `/back ${messages[1].entryId}` });
+  await s.prompt({ text: "another branch" });
+  await s.settled(3);
+  await s.stop({ keep: true });
+  // The branch holds the child as it was behind its first pass.
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  await refused("another branch");
+  await s.stop({ keep: true });
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  await s.rpc({ type: "fork", entryId: messages[1].entryId });
+  await refused("a fork");
+  await s.stop();
+});
+
+await test("a session that was told to load no extensions reads a stop that its own branch does not name", { timeout: 60_000 }, async (t) => {
+  let s = Session.start({ extensions: { "back.ts": `export default (pi) => pi.registerCommand("back", { description: "b", handler: async (id, ctx) => void (await ctx.navigateTree(id)) });` } });
+  t.after(() => s.child.kill("SIGKILL"));
+  await s.prompt(agent(script({ text: "answered" }), { name: "kid", ...now }), { text: "ok" });
+  await s.settled(1);
+  await s.prompt(call("Agent", { description: "x", resume: "kid", prompt: script({ error: STOP }), ...now }), { text: "ok" });
+  await s.settled(2);
+  s.lost = ["kid 2"];
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  await s.rpc({ type: "prompt", message: `/back ${messages[1].entryId}` });
+  await s.prompt({ text: "another branch" });
+  await s.settled(3);
+  await s.stop({ keep: true });
+  s = Session.start({ dir: s.dir, args: ["--continue", "--no-extensions", "-e", "../agent/extensions/scripted.ts"] });
+  await s.prompt(call("steer_subagent", { agent_id: "kid", message: "Please go on." }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("steer_subagent")[0].text, /^Nothing was sent\. The provider stopped the last request of kid \(Provider stopped with: content_filtered\)/);
+  s.fails(1, /^Nothing was sent/);
+  assert.equal(s.requests(1).length, 2);
+  await s.stop();
+});
+
+for (const [what, more] of [["was told to load no extensions", { args: ["--no-extensions", "-e", "../agent/extensions/scripted.ts"] }], ["lists its extensions", { config: { extensions: ["extensions/scripted.ts"] } }]]) {
+  await run(`a child behind a stop gets no message where the session ${what}, since it can lack the guard`, { extensions: { "guard.ts": GUARD }, ...more }, async (s) => {
+    s.lost = ["kid 1"];
+    await s.prompt(agent(stopped, { name: "kid", ...now }), call("steer_subagent", { agent_id: "kid", message: "Please go on." }), { text: "ok" });
+    await s.settled(1);
+    assert.match(s.results("steer_subagent")[0].text, /^Nothing was sent\. The provider stopped the last request of kid \(Provider stopped with: content_filtered\), and a message would send it again\. Report the stop\.$/);
+    s.fails(1, /^Nothing was sent/);
+    assert.equal(s.requests(1).length, 1);
+  });
+}
+
+await run("a child behind a stop ends also where a guard cuts the run that one of its waits starts", guarded, async (s) => {
+  s.lost = ["kid 1"];
+  await s.prompt(agent(script({ tools: [1, 2].map((n) => ({ name: "wait_for", arguments: { command: `sleep ${n}` } })) }, { error: STOP }), { name: "kid" }), { text: "ok" });
+  await until(() => s.notices().length === 1, "the result");
+  assert.match(s.notices()[0], new RegExp(`name="kid" state="failed"[^>]*>\\nIt failed: ${STOP}\\.`));
+  assert.equal(s.requests(1).length, 2);
+});
+
+await run("a stopped brief may go out again once a later pass of its child has an answer, also while that pass is at work", {}, async (s) => {
+  const [one, two] = ["one", "two"].map((name) => script({ error: STOP }, { text: name }));
+  const again = (prompt, name) => agent(prompt, { name, ...now });
+  const go = script(call("bash", { command: "until [ -e go ]; do sleep 0.1; done" }), { text: "through" });
+  await s.prompt(again(one, "one"), again(two, "two"), call("Agent", { description: "x", resume: "one", prompt: script({ text: "answered" }), ...now }), again(one, "new-one"), call("steer_subagent", { agent_id: "two", message: go }), call("bash", { command: "until grep '\"depth\":1' \"$SCRIPT_LOG\" | grep -q 'until . -e go'; do sleep 0.1; done; sleep 0.5" }), again(two, "new-two"), { text: "ok" });
+  await s.settled(1);
+  for (const { text } of s.results("Agent").filter((_r, i) => i > 2)) assert.match(text, new RegExp(`state="failed"[^>]*>\\nIt failed: ${STOP}\\.`));
+  s.lost = ["one 1", "two 1", "new-one 1", "new-two 1"];
+  fs.writeFileSync(path.join(s.cwd, "go"), "");
+  await until(() => s.notices().length === 1, "the end of the pass at work");
+});
+
+await run("messages that go out as one text bar that text too", { config: { maxConcurrent: 1 } }, async (s) => {
+  s.lost = ["kid 1"];
+  const [first, second] = ["Look here.", script({ error: STOP })];
+  await s.prompt({ tools: [["filler", script({ text: "through", delayMs: 1500 })], ["kid", first]].map(([name, prompt]) => ({ name: "Agent", arguments: { description: "c", prompt, name } })) }, call("steer_subagent", { agent_id: "kid", message: second }), { text: "ok" });
+  await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both ends");
+  await s.prompt(agent(`${first}\n\n${second}`, now), { text: "ok" });
+  await until(() => s.results("Agent").length === 3, "the refusal");
+  assert.match(s.results("Agent")[2].text, /^Nothing went out: the provider stopped this same brief in "kid"/);
+  s.fails(1, /^Nothing went out/);
 });
 
 await run("a slow start outlasts a message that an extension takes", { extensions: { "slow.ts": `const wait = () => new Promise((r) => setTimeout(r, 7000));
@@ -262,6 +374,7 @@ export default (pi) => { if (!process.env.PI_SUBAGENTS_DEPTH) return;
   const names = ["slow-input", "slow-start", "slow-run"];
   await s.prompt({ tools: names.map((name) => ({ name: "Agent", arguments: { description: "c", prompt: `${name}\n${script({ text: "answered" })}`, name } })) }, call("bash", { command: "sleep 1.5" }), { tools: names.map((agent_id) => ({ name: "steer_subagent", arguments: { agent_id, message: "HOLD" } })) }, { text: "ok" });
   await until(() => s.notices().join("").match(/<subagent /g)?.length === 3, "each result", 30_000);
+  await until(() => s.results("steer_subagent").length === 3, "each message");
   for (const { text } of s.results("steer_subagent")) assert.match(text, /took the message for itself/);
   for (const name of names) assert.match(s.notices().join("\n"), new RegExp(`name="${name}" state="done"`));
 });

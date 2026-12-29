@@ -1,26 +1,74 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, alive, call, script, sleep, until } from "./support/session.mjs";
+import { freeId } from "../src/manager.ts";
+import { finish, terminate } from "../src/proctree.ts";
+import { givenBy, isPi, piCommand } from "../src/process.ts";
+import { Session, agent, alive, call, entry, pi, run, script, sleep, until } from "./support/session.mjs";
 
-const RELOAD = `export default (pi) => pi.registerCommand("again", { description: "reload", handler: async (_a, ctx) => { await ctx.reload(); } });`;
+const RELOAD = `import * as fs from "node:fs"; export default (pi) => {
+  pi.registerCommand("again", { description: "reload", handler: async (_a, ctx) => { await ctx.reload(); } });
+  pi.on("session_start", (e) => { if (e.reason === "reload") fs.writeFileSync(process.env.SCRIPT_LOG + ".reloaded", ""); });
+};`;
 const childText = (s) => s.requests(1).map((r) => r.last);
 
-async function run(name, options, body) {
-  await test(name, { concurrency: false, timeout: 90_000 }, async () => {
-    const s = Session.start(options);
-    try {
-      await body(s);
-    } catch (error) {
-      error.message += `\nnotices: ${JSON.stringify(s.notices()).slice(0, 2500)}`;
-      error.message += `\nstderr: ${s.stderr.slice(-1500)}\nlast: ${JSON.stringify(s.records.slice(-4)).slice(0, 2000)}`;
-      throw error;
-    } finally {
-      await s.stop();
-    }
-  });
-}
+test("a child starts from the pi that runs the session, also where another program runs that pi inside", (t) => {
+  const own = process.argv[1];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-program-"));
+  t.after(() => ((process.argv[1] = own), fs.rmSync(dir, { recursive: true })));
+  const from = (script) => ((process.argv[1] = script), [isPi(), piCommand(["x"])]);
+  assert.deepEqual(from(pi), [true, { command: process.execPath, args: [pi, "x"] }]);
+  const home = path.resolve(path.dirname(pi), "..");
+  const { bin } = JSON.parse(fs.readFileSync(path.join(home, "package.json"), "utf8"));
+  const inside = [false, { command: process.execPath, args: [path.join(fs.realpathSync(home), bin.pi), "x"] }];
+  // A package with a command `pi` of its own is another program all the same.
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ bin: { pi: "other.js" } }));
+  fs.writeFileSync(path.join(dir, "program.js"), "");
+  assert.deepEqual(from(path.join(dir, "program.js")), inside);
+  assert.deepEqual(from(undefined), inside);
+  assert.deepEqual(from(path.join(home, "dist/index.js")), inside, "a script of pi's package that is not its command");
+  assert.deepEqual(from(inside[1].args[0]), [true, inside[1]]);
+  // pi counts the folder of a program that is built into one file as its own.
+  const { execPath } = process;
+  t.after(() => ((process.execPath = execPath), delete process.env.PI_PACKAGE_DIR));
+  process.env.PI_PACKAGE_DIR = dir;
+  for (const name of ["workbench", "pi"]) fs.writeFileSync(path.join(dir, name), "");
+  process.execPath = path.join(dir, "workbench");
+  assert.equal(isPi(), false);
+  assert.throws(() => piCommand(["x"]), /has no command that this program can start/);
+  process.execPath = path.join(dir, "pi");
+  assert.deepEqual([isPi(), piCommand(["x"])], [true, { command: process.execPath, args: ["x"] }]);
+});
+
+test("a command line is read as pi reads it, and a file gets its whole path, also when it is gone", () => {
+  const none = { files: [], alone: false, excluded: [], off: [] };
+  assert.deepEqual(givenBy(["-e", "gone.ts", "x", "--extension", "/a/b.ts", "-e", "npm:some", "-e"]), { ...none, files: [path.resolve("gone.ts"), "/a/b.ts", "npm:some"] });
+  assert.deepEqual(givenBy(["--append-system-prompt", "-e", "text", "-n", "-ne", "--", "-nc"]), none, "values and messages are no options");
+  assert.deepEqual(givenBy(["-xt", "bash, write", "-ns", "-p", "--exclude-tools", "read", "-nc"]), { ...none, excluded: ["bash", "write", "read"], off: ["--no-skills", "--no-context-files"] });
+  for (const flag of ["-ne", "--no-extensions"]) assert.deepEqual(givenBy([flag]), { ...none, alone: true });
+});
+
+test("without a process table a signal goes to the group only while the child holds its number", () => {
+  const sent = [];
+  for (const holds of [true, false]) {
+    const child = { pid: 7, holdsPid: () => holds };
+    terminate(undefined, child, (pid, signal) => sent.push([holds, pid, signal]));
+    finish(undefined, child, [], (pid, signal) => sent.push([holds, pid, signal]));
+  }
+  assert.deepEqual(sent, [[true, -7, "SIGTERM"], [true, -7, "SIGKILL"]]);
+});
+
+test("a new child takes the id of no session that is there", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-ids-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.writeFileSync(path.join(dir, "2026_a.jsonl"), "");
+  const words = ["a", "b", "c"];
+  assert.equal(freeId(dir, (id) => id === "b", () => words.shift()), "c");
+  assert.match(freeId(dir, () => false), /^[0-9a-f]{16}$/);
+});
 
 await run("a background result arrives once, by itself, with its cost", {}, async (s) => {
   await s.prompt(agent(script({ text: "child answer" })), { text: "launched" });
@@ -41,6 +89,7 @@ await run("a foreground call returns the result and sends no notice", {}, async 
 });
 
 await run("one failing child leaves its siblings running, and a failure keeps the partial text", {}, async (s) => {
+  s.lost = ["bad 1", "mute 1"];
   const launch = (name, prompt) => ({ name: "Agent", arguments: { description: "x", name, prompt } });
   await s.prompt({
     tools: [
@@ -61,7 +110,7 @@ await run("a result that comes during a tool step is read at the next step", {},
   await s.settled(1);
   const parent = s.requests(0);
   assert.equal(parent.length, 3);
-  assert.match(parent[2].last, /early bird/);
+  assert.match(parent[2].last, /state="done"[^]*early bird/);
 });
 
 await run("steering reaches a child at its next step", {}, async (s) => {
@@ -73,6 +122,17 @@ await run("steering reaches a child at its next step", {}, async (s) => {
   assert.ok(childText(s).some((t) => t.includes("also look left")));
 });
 
+await run("a message to a child that is still starting comes behind its brief", {}, async (s) => {
+  await s.prompt(agent(script({ text: "first", delayMs: 500 }, { text: "second" }), { name: "kid" }), call("steer_subagent", { agent_id: "kid", message: "also look left" }), { text: "ok" });
+  await until(() => s.notices().length === 1, "the result");
+  assert.match(s.results("steer_subagent")[0].text, /reads the message at its next step/);
+  assert.match(s.notices()[0], /state="done"/);
+  const given = fs.readFileSync(s.files().find((f) => f.endsWith(`_${s.id("kid")}.jsonl`)), "utf8").split("\n").filter((l) => l.includes('"role":"user"')).map((l) => JSON.stringify(JSON.parse(l).message.content));
+  assert.equal(given.length, 2);
+  assert.match(given[0], /SCRIPT:/);
+  assert.match(given[1], /also look left/);
+});
+
 await run("mode now cuts the current step short", {}, async (s) => {
   await s.prompt(agent(script(call("bash", { command: "sleep 60" })), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
@@ -82,6 +142,7 @@ await run("mode now cuts the current step short", {}, async (s) => {
   await until(() => s.notices().length === 1, "the result");
   assert.ok(Date.now() - from < 8000);
   assert.match(s.notices()[0], /state="done"[^]*turned round/);
+  s.fails(1, /^Command aborted/);
 });
 
 await run("a message to a finished child goes on in its session", {}, async (s) => {
@@ -92,8 +153,8 @@ await run("a message to a finished child goes on in its session", {}, async (s) 
   await until(() => s.notices().length === 2, "the second result");
   assert.match(s.notices()[1], /pass two/);
   const dir = path.dirname(s.records.find((r) => r.type === "response" && r.data?.sessionFile)?.data.sessionFile ?? (await s.rpc({ type: "get_state" })).data.sessionFile);
-  const files = fs.readdirSync(dir, { recursive: true }).filter((f) => /kid-[0-9a-f]+\.jsonl$/.test(f));
-  assert.equal(files.length, 1);
+  const files = fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith(".jsonl") && f.includes("/"));
+  assert.deepEqual(files.map((f) => f.endsWith(`_${s.id("kid")}.jsonl`)), [true]);
   const text = fs.readFileSync(path.join(dir, files[0]), "utf8");
   assert.ok(text.includes("pass one") && text.includes("pass two"));
 });
@@ -113,6 +174,7 @@ await run("the parent hears of a message that an extension of the child takes in
 });
 
 await run("a message that an extension of the child takes for itself ends the pass", { extensions: { "hold.ts": HOLD } }, async (s) => {
+  s.lost = ["kid 2"];
   await s.prompt(
     agent(script({ text: "first" }), { name: "kid", run_in_background: false }),
     call("steer_subagent", { agent_id: "kid", message: "HOLD" }),
@@ -129,10 +191,14 @@ await run("stop ends the child and everything it started", {}, async (s) => {
   await s.prompt(agent(script(call("bash", { command: `sleep 300 & echo $! > ${pidFile}; wait` })), { name: "kid" }), { text: "ok" });
   const pid = Number(await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim(), "the grandchild"));
   assert.ok(alive(pid));
+  const from = Date.now();
   await s.prompt(call("steer_subagent", { agent_id: "kid", message: "no longer needed", mode: "stop" }), { text: "ok" });
   await s.settled(2);
   assert.match(s.results("steer_subagent")[0].text, /state="stopped"[^]*no longer needed/);
   await until(() => !alive(pid), "the grandchild's end", 7000);
+  assert.ok(Date.now() - from < 4500, "the first signal ended it: the second one comes five seconds later");
+  s.ends(s.requests(1)[0].pid);
+  s.lost = ["kid 1"];
   assert.equal(s.notices().length, 0);
 });
 
@@ -157,9 +223,11 @@ await run("after an abort, results wait for the user's next message", {}, async 
   await s.prompt(agent(script({ text: "late news", delayMs: 800 })), { hang: true });
   await until(() => s.requests(0).length === 2, "the hanging request");
   await s.rpc({ type: "abort" });
+  s.broken = ["aborted"];
   await s.settled(1);
   await sleep(2500);
-  assert.equal(s.requests(0).length, 2, "nothing woke the session");
+  assert.equal(s.requests(1).length, 1);
+  assert.deepEqual([s.requests(0).length, s.notices().length], [2, 0], "nothing woke the session");
   await s.prompt({ text: "back" });
   await s.settled(2);
   assert.equal(s.notices().length, 1);
@@ -167,42 +235,136 @@ await run("after an abort, results wait for the user's next message", {}, async 
 });
 
 await run("a child outlives a reload and its result still arrives", { extensions: { "again.ts": RELOAD } }, async (s) => {
-  await s.prompt(agent(script(call("bash", { command: "sleep 2.5" }), { text: "still here" }), { name: "kid" }), { text: "ok" });
+  await s.prompt(agent(script(call("bash", { command: "until [ -e go ]; do sleep 0.1; done" }), { text: "still here" }), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   await s.settled(1);
   const { pid } = s.requests(1)[0];
   await s.rpc({ type: "prompt", message: "/again" });
+  await until(() => fs.existsSync(`${s.log}.reloaded`), "the reload");
   assert.ok(alive(pid));
+  assert.equal(s.notices().length, 0);
+  fs.writeFileSync(path.join(s.cwd, "go"), "");
   await until(() => s.notices().length === 1, "the result after the reload");
   assert.match(s.notices()[0], /still here/);
 });
 
-await test("a child ends when its parent is killed", { timeout: 60_000 }, async () => {
+await run("a message in line behind a reload still starts its pass, and what the process knows of a child stays", { config: { maxConcurrent: 1 }, extensions: { "again.ts": RELOAD, "count.ts": `import * as fs from "node:fs"; export default (pi) => { if (!process.env.PI_SUBAGENTS_DEPTH) for (const name of ["begun", "ended"]) pi.events.on("subagents:" + name, (e) => fs.appendFileSync(process.env.SCRIPT_LOG + ".passes", name + " " + e.name + " " + e.pass + "\\n")); };` } }, async (s) => {
+  await s.prompt(agent(script({ text: "first" }), { name: "kid", run_in_background: false }), agent(script(call("bash", { command: "until [ -e go ]; do sleep 0.1; done" }), { text: "through" }), { name: "filler" }), call("steer_subagent", { agent_id: "kid", message: script({ text: "second" }) }), { text: "ok" });
+  await until(() => s.requests(1).length === 2, "the filler's request");
+  await s.settled(1);
+  await s.rpc({ type: "prompt", message: "/again" });
+  await until(() => fs.existsSync(`${s.log}.reloaded`), "the reload");
+  fs.writeFileSync(path.join(s.cwd, "go"), "");
+  await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");
+  assert.match(s.notices().join("\n"), /name="kid" state="done"[^]*second/);
+  assert.deepEqual(fs.readFileSync(`${s.log}.passes`, "utf8").trim().split("\n"), ["begun kid 1", "ended kid 1", "begun filler 1", "begun kid 2", "ended filler 1", "ended kid 2"]);
+});
+
+await run("a reload that brings another version of this package ends a child at work and tells the session", { extensions: { "again.ts": RELOAD, "older.ts": `export default (pi) => pi.on("session_shutdown", () => { const key = Symbol.for("subagents.parked"); const older = (value) => value && { ...value, version: 0 }; let slot = older(globalThis[key]); Object.defineProperty(globalThis, key, { configurable: true, get: () => slot, set: (value) => void (slot = older(value)) }); });` } }, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
+  await until(() => s.requests(1).length === 1, "the child's first request");
+  await s.settled(1);
+  const { pid } = s.requests(1)[0];
+  s.ends(pid);
+  s.lost = ["kid 1"];
+  await s.rpc({ type: "prompt", message: "/again" });
+  await until(() => s.notices().length === 1, "the word to the session, which wakes it");
+  assert.match(s.notices()[0], /name="kid" state="stopped"[^]*a reload brought another version of this package/);
+  await until(() => !alive(pid), "the child's end", 10_000);
+  await s.settled(2);
+});
+
+await run("a fork while a child is at work gives one end of its pass, and tells the fork", { extensions: { "count.ts": `import * as fs from "node:fs"; export default (pi) => { if (!process.env.PI_SUBAGENTS_DEPTH) for (const name of ["begun", "ended"]) pi.events.on("subagents:" + name, (e) => fs.appendFileSync(process.env.SCRIPT_LOG + ".passes", name + " " + e.pass + "\\n")); };` } }, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
+  await until(() => s.requests(1).length === 1, "the child's first request");
+  s.ends(s.requests(1)[0].pid);
+  s.lost = ["kid 1"];
+  await s.prompt({ text: "a later turn" });
+  await s.settled(2);
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  await s.rpc({ type: "fork", entryId: messages[1].entryId });
+  await s.prompt({ text: "in the fork" });
+  await s.settled(3);
+  assert.deepEqual(s.notices().map((text) => /name="kid" state="stopped"/.test(text)), [true]);
+  assert.deepEqual(fs.readFileSync(`${s.log}.passes`, "utf8").trim().split("\n"), ["begun 1", "ended 1"]);
+});
+
+/** Holds a child's process back for a moment behind its answer. */
+const LINGER = (ms) => `export default (pi) => pi.on("session_shutdown", () => (process.env.PI_SUBAGENTS_DEPTH ? new Promise((r) => setTimeout(r, ${ms})) : undefined));`;
+
+await run("messages to a child that is just ending go one behind the other into its session", { extensions: { "linger.ts": LINGER(1500), "count.ts": `import * as fs from "node:fs"; export default (pi) => { if (!process.env.PI_SUBAGENTS_DEPTH) for (const name of ["begun", "ended"]) pi.events.on("subagents:" + name, (e) => fs.appendFileSync(process.env.SCRIPT_LOG + ".passes", name + " " + e.pass + "\\n")); };` } }, async (s) => {
+  const tell = (text) => ({ name: "steer_subagent", arguments: { agent_id: "kid", message: text } });
+  await s.prompt(agent(script({ text: "first" }), { name: "kid" }), { delayMs: 100, tools: [{ name: "bash", arguments: { command: "until grep -q '\"depth\":1' \"$SCRIPT_LOG\"; do sleep 0.05; done; sleep 0.4" } }] }, { tools: [tell(script({ text: "second", delayMs: 500 })), tell("one more thing")] }, { text: "ok" });
+  await until(() => s.results("steer_subagent").length === 2, "both messages");
+  assert.deepEqual(s.results("steer_subagent").map((r) => /had finished|reads the message/.exec(r.text)?.[0]).sort(), ["had finished", "reads the message"]);
+  await until(() => fs.readFileSync(`${s.log}.passes`, "utf8").includes("ended 2"), "the second end");
+  assert.match(s.requests(1).map((r) => r.last).join("\n"), /"text":"second"[^]*one more thing/);
+  assert.deepEqual(fs.readFileSync(`${s.log}.passes`, "utf8").trim().split("\n"), ["begun 1", "ended 1", "begun 2", "ended 2"]);
+});
+
+await run("a result that the session has not had yet arrives behind a message that starts the next pass", {}, async (s) => {
+  await s.prompt(agent(script({ text: "the report" }), { name: "kid" }), { delayMs: 2500, tools: [{ name: "steer_subagent", arguments: { agent_id: "kid", message: script({ text: "a second word", delayMs: 500 }) } }] }, { text: "ok" });
+  await until(() => /a second word/.test(s.notices().join("\n")), "the second result");
+  assert.match(s.results("steer_subagent")[0].text, /had finished/);
+  assert.equal(s.notices().join("\n").match(/name="kid" state="done"[^>]*>\n(the report|a second word)\n/g).length, 2);
+});
+
+await run("a pass that ends ahead of a message says so", {}, async (s) => {
+  s.lost = ["kid 1"];
+  const tell = (more) => call("steer_subagent", { agent_id: "kid", message: "one more thing", ...more });
+  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { delayMs: 1500, ...tell({}) }, tell({ mode: "stop" }), { text: "ok" });
+  await s.settled(1);
+  s.ends(s.requests(1)[0].pid);
+  const [first, second] = s.results("steer_subagent").map((r) => r.text);
+  assert.match(first, /reads the message at its next step/);
+  assert.match(second, /state="stopped"[^]*1 message\(s\) to it were not read\./);
+});
+
+await run("a run that an extension of the child starts and cuts off does not end the pass ahead of its brief", { extensions: { "own.ts": `export default (pi) => pi.on("session_start", (_e, ctx) => { if (!process.env.PI_SUBAGENTS_DEPTH) return; pi.sendMessage({ customType: "own", content: "own", display: false }, { triggerTurn: true }); setTimeout(() => ctx.abort(), 0); });` } }, async (s) => {
+  await s.prompt(agent(script({ text: "the answer" }), { run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^]*the answer/);
+});
+
+await test("a child ends when its parent is killed", { timeout: 60_000 }, async (t) => {
   const s = Session.start();
+  t.after(() => s.child.kill("SIGKILL"));
   await s.prompt(agent(script(call("bash", { command: "sleep 300" }))), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   const { pid } = s.requests(1)[0];
-  s.child.kill("SIGKILL");
+  assert.ok(alive(pid));
+  await s.kill();
   await until(() => !alive(pid), "the child's end", 10_000);
+  s.ends(pid);
+  s.lost = ["worker-1 1"];
   await s.stop();
 });
 
-await test("quitting stops children, and the next run of the session can continue them", { timeout: 60_000 }, async () => {
-  const s = Session.start();
+await test("quitting stops children, and the next run of the session can continue them", { timeout: 60_000 }, async (t) => {
+  let s = Session.start();
+  t.after(() => s.child.kill("SIGKILL"));
   await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   const { pid } = s.requests(1)[0];
+  assert.ok(alive(pid));
+  s.ends(pid);
+  s.lost = ["kid 1"];
   await s.stop({ keep: true });
   await until(() => !alive(pid), "the child's end", 7000);
-  const again = Session.start({ dir: s.dir, args: ["--continue"] });
-  await again.prompt(call("get_subagent_result", {}), call("Agent", { description: "go on", resume: "kid", prompt: script({ text: "continued" }) }), { text: "ok" });
-  await until(() => again.notices().length === 1, "the result");
-  assert.match(again.results("get_subagent_result")[0].text, /kid: stopped/);
-  assert.match(again.notices()[0], /continued/);
-  await again.stop();
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  await s.prompt(call("get_subagent_result", {}), call("Agent", { description: "go on", resume: "kid", prompt: script({ text: "continued" }) }), { text: "ok" });
+  await until(() => s.notices().length === 1, "the result");
+  assert.match(s.results("get_subagent_result")[0].text, /kid: stopped/);
+  assert.match(s.notices()[0], /continued/);
+  assert.equal(s.files().length, 2, "this session's and the child's");
+  assert.match(fs.readFileSync(s.files().find((f) => f.endsWith(`_${s.id("kid")}.jsonl`)), "utf8"), /sleep 300[^]*continued/);
+  s.ends(pid);
+  s.lost = ["kid 1"];
+  await s.stop();
 });
 
 await run("a silent model is a failure after the stall limit; a long tool run is not", { config: { stallMinutes: 0.1 } }, async (s) => {
+  s.lost = ["silent 1"];
   await s.prompt({
     tools: [
       { name: "Agent", arguments: { description: "x", name: "silent", prompt: script({ text: "one", ...call("bash", { command: "true" }) }, { hang: true }) } },
@@ -212,6 +374,9 @@ await run("a silent model is a failure after the stall limit; a long tool run is
   await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");
   assert.match(s.notices().join("\n"), /name="silent" state="failed"[^]*sent nothing/);
   assert.match(s.notices().join("\n"), /name="busy" state="done"[^]*patience/);
+  const steps = Object.values(Object.groupBy(s.requests(1), (r) => r.pid)).map((all) => all.map((r) => r.at));
+  assert.deepEqual(steps.map((all) => all.length), [2, 2], "each child came to its second request");
+  assert.ok(steps.some(([from, to]) => to - from > 7500), "one of them behind a long tool run");
 });
 
 await run("three rate limits lower the child's effort by one level", {}, async (s) => {
@@ -228,11 +393,9 @@ await run("a dialog in a child is answered as cancelled", { extensions: { "ask.t
   assert.ok(childText(s).some((t) => t.includes("answer: false")));
 });
 
-await run("a print run stays until its children are through", { }, async (s) => {
-  const { spawnSync } = await import("node:child_process");
-  const root = path.resolve(import.meta.dirname, "..");
-  const out = spawnSync(process.execPath, [path.join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"), "-p", "-e", path.join(root, "src/index.ts"), "--model", "scripted/claude-one", script(agent(script({ text: "child done", delayMs: 500 })), { text: "launched" }, { text: "final words" })], { cwd: s.cwd, encoding: "utf8", timeout: 30_000, env: { ...process.env, PI_CODING_AGENT_DIR: s.agentDir, SCRIPT_LOG: s.log, PI_OFFLINE: "1", AWS_PROFILE: "", AWS_EC2_METADATA_DISABLED: "true", AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" } });
+await run("a print run stays until its children are through", {}, async (s) => {
+  const out = spawnSync(process.execPath, [pi, "-p", "-e", entry, "--model", "scripted/claude-one", script(agent(script({ text: "child done", delayMs: 500 })), { text: "launched" }, { text: "final words" })], { cwd: s.cwd, encoding: "utf8", timeout: 30_000, env: s.env });
   assert.deepEqual([out.status, out.signal, out.error], [0, null, undefined], out.stderr);
   assert.match(out.stdout, /final words/, out.stderr);
-  assert.ok(s.requests(0).some((r) => r.last.includes("child done")));
+  assert.match(s.requests(0).at(-1).last, /state="done"[^]*child done/);
 });

@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Usage:
-#   forbid-comment-markers.sh            scan every tracked file
-#   forbid-comment-markers.sh --staged   scan lines added by the staged diff
+#   forbid-comment-markers.sh            scan every tracked file, as the index has it
+#   forbid-comment-markers.sh --staged   scan lines added by the staged diff,
+#                                        without .png files; the first form reads them too
 #
 # Exit 1 on a match, 2 on a tool failure. The bracketed character keeps the
 # pattern from matching its own spelling in this file.
 set -euo pipefail
 
 PATTERN='commentlin[t]'
+cd "$(git rev-parse --show-toplevel)"
 
 report_tool_failure() {
   echo "forbid-comment-markers: $1 failed with exit $2" >&2
@@ -41,7 +43,7 @@ if [ "${1:-}" = "--staged" ]; then
 fi
 
 status=0
-git grep -n -a -i -E -e "$PATTERN" -- ':/' || status=$?
+git grep --cached -n -a -i -E -e "$PATTERN" || status=$?
 if [ "$status" -eq 0 ]; then
   echo "forbidden comment marker found in tracked files" >&2
   exit 1

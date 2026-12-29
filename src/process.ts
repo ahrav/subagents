@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import { JsonlReader } from "./jsonl.ts";
 import { type KillTarget, finish, procTable, terminate } from "./proctree.ts";
 
@@ -24,12 +25,75 @@ export interface PiProcessOptions {
   onExit(exit: Exit): void;
 }
 
-/** Runs the same pi as this process: its entry script where there is one, `pi` from PATH otherwise. */
+const real = (file: string): string => {
+  try {
+    return realpathSync(file);
+  } catch {
+    return resolve(file);
+  }
+};
+
+/** The pi package that runs this session, with the script of its command `pi` where it has one. */
+function runner(): { home: string; script?: string } {
+  const home = real(getPackageDir());
+  try {
+    const { bin } = JSON.parse(readFileSync(join(home, "package.json"), "utf8")) as { bin?: { pi?: string } };
+    if (bin?.pi) return { home, script: real(join(home, bin.pi)) };
+  } catch {}
+  return { home };
+}
+
+/** Whether this process is pi's own binary. Another program that is built into one file counts its own folder as the home of its pi. */
+const isBinary = (home: string): boolean => dirname(real(process.execPath)) === home && /^pi(\.exe)?$/i.test(basename(process.execPath));
+
+/** Whether this process is pi: a command script of the package that runs this session, or pi's own binary. Another program can run a session inside. */
+export function isPi(): boolean {
+  const { home, script } = runner();
+  const own = process.argv[1];
+  return isBinary(home) || (own !== undefined && [script, join(home, "dist", "cli.js")].includes(real(own)));
+}
+
+/** The command for a child, from the pi that runs this session. Throws where that pi has no command which this process can start. */
 export function piCommand(args: string[]): { command: string; args: string[] } {
-  const script = process.argv[1];
-  if (script && !script.startsWith("/$bunfs/") && existsSync(script)) return { command: process.execPath, args: [script, ...args] };
-  if (!/^(node|bun)(\.exe)?$/.test(basename(process.execPath).toLowerCase())) return { command: process.execPath, args };
-  return { command: "pi", args };
+  const { home, script } = runner();
+  if (isBinary(home)) return { command: process.execPath, args };
+  const own = isPi() ? process.argv[1] : script;
+  if (own === undefined || !/^(node|bun)(\.exe)?$/.test(basename(process.execPath).toLowerCase())) throw new Error(`the pi in ${home} has no command that this program can start`);
+  return { command: process.execPath, args: [own, ...args] };
+}
+
+/** What a command line of pi keeps from the session, or adds to it, and a child has to be told as well. */
+export interface Given {
+  /** Extensions by `-e`. A file has its whole path, and a package keeps its name. */
+  files: string[];
+  /** True where pi was told to look for no extension. */
+  alone: boolean;
+  /** Tools by `--exclude-tools`. */
+  excluded: string[];
+  /** The flags that turn off context files, skills and MCP servers. */
+  off: string[];
+}
+
+const OFF = new Map([["--no-context-files", "--no-context-files"], ["-nc", "--no-context-files"], ["--no-skills", "--no-skills"], ["-ns", "--no-skills"], ["--no-mcp", "--no-mcp"]]);
+/** The other options of pi that take the next word, which is then no option. */
+const TAKES = new Set(["--mode", "--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--name", "-n", "--session", "--session-id", "--fork", "--session-dir", "--models", "--tools", "-t", "--thinking", "--export", "--skill", "--prompt-template", "--theme"]);
+
+export function givenBy(argv: readonly string[]): Given {
+  const given: Given = { files: [], alone: false, excluded: [], off: [] };
+  for (let i = 0; i < argv.length; i += 1) {
+    const word = argv[i]!;
+    const off = OFF.get(word);
+    if (word === "--") break;
+    if (word === "--no-extensions" || word === "-ne") given.alone = true;
+    if (off) given.off.push(off);
+    const next = argv[i + 1];
+    if (next === undefined) break;
+    if (word === "--extension" || word === "-e") given.files.push(/^(npm|git|github|https?|ssh|builtin|file):|^~/.test(next) ? next : resolve(next));
+    else if (word === "--exclude-tools" || word === "-xt") given.excluded.push(...next.split(",").map((tool) => tool.trim()).filter(Boolean));
+    else if (!TAKES.has(word)) continue;
+    i += 1;
+  }
+  return given;
 }
 
 /** One `pi --mode rpc` process in a process group of its own. It leaves when its stdin closes, so it ends with this process. */
@@ -41,7 +105,6 @@ export class PiProcess {
   private sequence = 0;
   private stderr = "";
   private closed = false;
-  private exitTick: number | undefined;
 
   constructor(options: PiProcessOptions) {
     this.options = options;
@@ -64,7 +127,6 @@ export class PiProcess {
       if (this.child.pid === undefined) this.close(null, null);
     });
     this.child.once("exit", (code, signal) => {
-      this.exitTick = procTable?.now();
       // A process the child left behind can hold the output pipes open, so `close` gets a bounded wait.
       setTimeout(() => this.close(code, signal), 500).unref();
     });
@@ -112,11 +174,7 @@ export class PiProcess {
     const target: KillTarget = {
       pid: child.pid,
       holdsPid: () => child.exitCode === null && child.signalCode === null,
-      get exitTick() {
-        return exitTick();
-      },
     };
-    const exitTick = (): number | undefined => this.exitTick;
     const send = (pid: number, signal: "SIGTERM" | "SIGKILL"): void => {
       try {
         process.kill(pid, signal);

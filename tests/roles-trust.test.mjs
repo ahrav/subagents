@@ -3,24 +3,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, script } from "./support/session.mjs";
+import { Session, agent, run, script } from "./support/session.mjs";
 
 const now = { run_in_background: false };
 
-async function run(name, options, body) {
-  await test(name, { timeout: 90_000 }, async (t) => {
-    const s = Session.start(options);
-    t.after(() => s.stop());
-    await body(s);
-  });
-}
-
 /** Bounds of other packages, by the role that has each. */
-const others = { a: "excludeTools: bash", b: "extensions: false", c: "exclude_extensions: some-package", d: "toolBudget: { hard: 5 }", e: "permission:\n  bash: deny" };
+const others = { a: "excludeTools: bash", b: "extensions: false", c: "exclude_extensions: some-package", d: "toolBudget: { hard: 5 }", e: "permission:\n  bash: deny", f: "extensions: []" };
 
 await run("a role with a bound that has no effect here does not run, and no other place stands in for it", { args: ["--approve"], files: {
-  ".pi/agents/worker.md": "---\ndescription: d\nenabled: false\n---\n",
-  ".agents/agents/careful.md": "---\ndescription: d\ndisallowed_tools: bash, write\n---\n",
+  ".pi/agents/worker.md": "---\nenabled: false\n---\n",
+  ".agents/agents/careful.md": "---\ndisallowed_tools: bash, write\n---\n",
   ".pi/agents/open.md": "---\ndescription: d\nisolated: false\nmax_turns: 0\nextensions: true\n---\n",
   ...Object.fromEntries(Object.entries(others).map(([name, line]) => [`.pi/agents/${name}.md`, `---\ndescription: d\n${line}\n---\n`])),
 } }, async (s) => {
@@ -33,6 +25,8 @@ await run("a role with a bound that has no effect here does not run, and no othe
   assert.match(open, /state="done"/);
   for (const [i, line] of Object.values(others).entries()) assert.match(s.results("Agent")[3 + i].text, new RegExp(`does not run, since ${line.split(":")[0]} has no effect here\\.`));
   assert.equal(s.requests(1).length, 1);
+  s.fails(1, /is turned off by enabled: false/);
+  s.fails(1 + Object.keys(others).length, /does not run, since/);
   assert.ok(s.records.some((r) => r.method === "notify" && /turned off[^]*/.test(r.message) && /disallowed_tools/.test(r.message)), "the session's start names both files");
 });
 
@@ -53,11 +47,12 @@ await test("a child is trusted in the session's own folder, and elsewhere where 
     ...Object.fromEntries(names.map((name) => [`${name}/.pi/extensions/mark.ts`, extension(name.replace("/", "-"))])),
     "../agent/trust.json": JSON.stringify({ [path.join(dir, "work/refused")]: false, [path.join(dir, "work/listed")]: true }),
   } });
-  t.after(() => s.stop());
+  t.after(() => s.child.kill("SIGKILL"));
   await s.prompt(...[".", ...names].map((cwd) => agent(script({ text: `ran in ${cwd}` }), { cwd, ...now })), { text: "ok" });
   await s.settled(1, 40_000);
   assert.equal(s.results("Agent").filter((r) => r.text.includes('state="done"')).length, 5);
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith("ran-")).sort(), ["ran-listed", "ran-listed-below", "ran-own"]);
+  await s.stop();
 });
 
 await run("a session that refuses its folder hands the refusal on", { args: ["--no-approve"], settings: { defaultProjectTrust: "always" }, files: { ".pi/extensions/mark.ts": `import * as fs from "node:fs"; export default () => fs.writeFileSync("ran", "");` } }, async (s) => {

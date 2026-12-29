@@ -18,8 +18,6 @@ export interface Proc {
 export interface ProcessTable {
   stat(pid: number): ProcStat | undefined;
   snapshot(): Map<number, ProcStat>;
-  /** The clock ticks since boot, in the unit of `ProcStat.start`. */
-  now(): number | undefined;
 }
 
 /** `readStat` returns `undefined` if the stat read fails or the parsed fields end before field 22. */
@@ -55,16 +53,6 @@ function readAll(): Map<number, ProcStat> {
   return all;
 }
 
-/** Comparing uptime with `ProcStat.start` assumes 100 process clock ticks per second. */
-function readTicks(): number | undefined {
-  try {
-    const seconds = Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0]);
-    return Number.isFinite(seconds) ? Math.floor(seconds * 100) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * `ownTable` returns `table` where `/proc/self`, read through `readSelf`, names `pid`.
  * The link holds the reader's PID in the PID namespace `/proc` was mounted for, so a match shows that the PIDs under `/proc` are the numbers `process.kill` takes.
@@ -78,7 +66,7 @@ export function ownTable(table: ProcessTable, pid: number, readSelf: () => strin
   }
 }
 
-export const procTable: ProcessTable | undefined = ownTable({ stat: readStat, snapshot: readAll, now: readTicks }, process.pid, () => fs.readlinkSync("/proc/self"));
+export const procTable: ProcessTable | undefined = ownTable({ stat: readStat, snapshot: readAll }, process.pid, () => fs.readlinkSync("/proc/self"));
 
 /** `isSame` uses the start tick to detect pid reuse; a replacement that starts in the same tick also matches. */
 export function isSame(table: ProcessTable, p: Proc): boolean {
@@ -140,51 +128,38 @@ export interface KillTarget {
   pid: number;
   /** The kernel reserves the child's PID until the parent collects its exit. During that interval, the PID identifies the child and the matching group ID identifies its process group. */
   holdsPid(): boolean;
-  /** `exitTick` records the table clock at the child's exit event. Reaping the child releases its PID for reuse. */
-  exitTick?: number;
 }
 
 export type Send = (pid: number, signal: "SIGTERM" | "SIGKILL") => void;
 
 /**
  * Pass the processes returned by `terminate` to `finish` as `recorded`.
- * `terminate` records group members and their descendants. While `child.holdsPid()` is true, it also records the child's descendants. After PID release, it selects group members only if the snapshot shows the child's PID is vacant, `child.exitTick` is defined, and the member's start tick precedes `child.exitTick`.
- * SIGTERM goes to the group ID while the child holds its PID or a selected member stands in the child's session, and by PID to each recorded process outside the group. With neither, it goes by PID to each recorded process.
+ * `terminate` records the child's group members, its descendants and theirs, while `child.holdsPid()` is true. After PID release a process at that number can be another one, so it records and signals none.
+ * SIGTERM goes to the group ID, and by PID to each recorded process outside the group.
  * `first` runs once the record stands and ahead of every SIGTERM. A caller that ends the child there keeps in the record each process that the table links to the job through its parent link to the child alone: the kernel hands such a process to another parent when the child ends.
  */
 export function terminate(table: ProcessTable | undefined, child: KillTarget, send: Send, first?: () => void): Proc[] {
   if (!table) {
     first?.();
-    send(-child.pid, "SIGTERM");
+    if (child.holdsPid()) send(-child.pid, "SIGTERM");
     return [];
   }
   const snap = table.snapshot();
   const holds = child.holdsPid();
   const self = holds ? snap.get(child.pid) : undefined;
-  // After the parent collects the child's exit, a process at the child's PID indicates PID reuse.
-  // A start before `exitTick` identifies a candidate job member: PID reuse can precede the exit event.
-  // The exit event reads `exitTick` after the collection that releases the PID. libuv collects every exited child of one pass before it runs the first exit callback,
-  // so the gap is microseconds for a child collected alone and about a millisecond where one pass collects 16 children.
-  // A member of a group that takes the PID inside that gap passes this check where a tick boundary falls between the member's start and the read.
-  const exited = child.exitTick;
-  const group = groupMembers(snap, child.pid);
-  const members = holds ? group : exited !== undefined && !snap.has(child.pid) ? group.filter((p) => Number(p.start) < exited) : [];
-  const below = descendants(table, snap, [...(self ? [{ pid: child.pid, start: self.start }] : []), ...members]);
-  // A held child PID or a live member of the child's session keeps child.pid reserved, so the group of that ID holds the job's processes alone, whatever their start time.
-  // That reservation can end between the check and send.
-  const toGroup = holds || members.some((p) => inSession(table, p, child.pid));
-  const recorded = unique([...members, ...below]);
+  const group = holds ? groupMembers(snap, child.pid) : [];
+  const recorded = unique([...group, ...descendants(table, snap, [...(self ? [{ pid: child.pid, start: self.start }] : []), ...group])]);
   first?.();
-  if (toGroup) send(-child.pid, "SIGTERM");
-  const inGroup = new Set(toGroup ? group.map((p) => p.pid) : []);
+  if (holds) send(-child.pid, "SIGTERM");
+  const inGroup = new Set(group.map((p) => p.pid));
   for (const p of recorded) if (!inGroup.has(p.pid) && isSame(table, p)) send(p.pid, "SIGTERM");
   return recorded;
 }
 
-/** When `table` is undefined, both `terminate` and `finish` target only the process group identified by `child.pid`. */
+/** When `table` is undefined, both `terminate` and `finish` target only the process group identified by `child.pid`, while the child holds that number. */
 export function finish(table: ProcessTable | undefined, child: KillTarget, recorded: Proc[], send: Send): void {
   if (!table) {
-    send(-child.pid, "SIGKILL");
+    if (child.holdsPid()) send(-child.pid, "SIGKILL");
     return;
   }
   const holds = child.holdsPid();

@@ -41,7 +41,7 @@ export function planTools(role: Role, pi: Pick<ExtensionAPI, "getAllTools" | "ge
         direct.push(name ? `${server}/${name}` : server);
         const prefix = server.replace(/-/g, "_");
         names.push(...(name ? [`${server}_${name}`, `${prefix}_${name}`, `mcp__${prefix}__${name}`] : [`${server}_*`, `${prefix}_*`, `mcp__${prefix}__*`]));
-      } else if (BUILT_IN.has(tool) || OWN_TOOLS.includes(tool)) {
+      } else if (OWN_TOOLS.includes(tool) || (BUILT_IN.has(tool) && !known.has(tool))) {
         names.push(tool);
       } else if (known.has(tool)) {
         names.push(tool);
@@ -56,7 +56,8 @@ export function planTools(role: Role, pi: Pick<ExtensionAPI, "getAllTools" | "ge
   if (role.skills !== "all" && role.skills.length) {
     const skills = new Map(pi.getCommands().filter((c) => c.source === "skill").map((c) => [c.name.replace(/^skill:/, ""), c.sourceInfo.path]));
     for (const skill of role.skills) {
-      const file = skill.startsWith("/") ? skill : skills.get(skill);
+      // A path can name any file, so only the user's own role gives one.
+      const file = skill.startsWith("/") && role.ofUser ? skill : skills.get(skill);
       if (file) plan.skills.push(file);
       else plan.missing.push(`skill ${skill}`);
     }
