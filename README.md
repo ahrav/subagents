@@ -134,9 +134,10 @@ provider or, for an id such as `us.anthropic.claude-opus-5-6` or `azure/gpt-6.2`
 `resume` continues a child as it was started. A call that names another model or folder with it, or asks for a pair, fails.
 Another role, level or name is not taken, and the answer says so. A message to a child fails when
 your session may not send to the child's model as things stand: your list no longer has it, or you have no list and it is
-at another provider that nobody named. For a child at work the model that it runs on now counts. A child that ended ahead
-of its first answer has no session to go on in, so a message to it fails too. `against` with `resume` needs an answer that
-is whole.
+at another provider that nobody named. A child at work can have gone on to another model, as a guard does behind
+a stop. The message goes there too where your list has that model. It also does where that model is at the provider of the
+child's own one, and your session may still use the child's own one. A child that ended ahead of its first answer has no
+session to go on in, so a message to it fails too. `against` with `resume` needs an answer that is whole.
 
 `Agent` refuses `schedule`, `isolated` and `max_turns`, which other packages take, and its answer names the way to do each
 here.

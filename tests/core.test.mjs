@@ -312,7 +312,7 @@ await run("a result that the session has not had yet arrives behind a message th
 await run("a pass that ends ahead of a message says so", {}, async (s) => {
   s.lost = ["kid 1"];
   const tell = (more) => call("steer_subagent", { agent_id: "kid", message: "one more thing", ...more });
-  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { delayMs: 1500, ...tell({}) }, tell({ mode: "stop" }), { text: "ok" });
+  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), call("bash", { command: "until grep -q '\"depth\":1' \"$SCRIPT_LOG\"; do sleep 0.05; done; sleep 0.5" }), tell({}), tell({ mode: "stop" }), { text: "ok" });
   await s.settled(1);
   s.ends(s.requests(1)[0].pid);
   const [first, second] = s.results("steer_subagent").map((r) => r.text);

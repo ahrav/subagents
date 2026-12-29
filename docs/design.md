@@ -68,7 +68,8 @@ The design follows a review of how subagent tools were used across a large set o
 13. Of two role files with one name, the later place wins: packaged, other
     packages, user, `.agents/agents`, `.pi/agents`. The last two count in a
     trusted project. A file with a bound that has no effect here takes the name away,
-    and so does one that does not read or says too little.
+    and so does one that does not read or says too little. One that does not parse
+    takes the name of the file away, and the one in its line `name:`.
 14. A provider's stop is the reason of a pass until an answer follows it. A fault,
     an abort and a message that an extension takes leave it standing.
 15. A brief behind which a stop stands does not go out again from this session, its
@@ -76,14 +77,15 @@ The design follows a review of how subagent tools were used across a large set o
     child counts as a brief until an answer follows it, and messages that went out
     as one text count together too. A stop reason that nobody knows counts as a stop.
     Another branch or a fork that goes on from a point ahead of the stop knows it.
-    A message to the child itself goes only to one that has the extensions that pi
-    finds, since a guard among them takes it.
+    A message to the child itself, at work or not, goes only to one that has the
+    extensions that pi finds, since a guard among them takes it.
 16. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
 17. A brief goes to a provider that the call, a role file of the user, a setting or
     the user's own list of models names, or to the one that the session runs on. A
     login alone chooses none, and neither does a role file of a project or a package.
-    A child gets the session's list at its start, and so do its own children.
+    A child gets the session's list at its start, or the word that there is none, and
+    so do its own children.
 18. A child goes on as it was started. `resume` with another model or folder, or
     with `pair`, sends nothing. Each message and each start asks whether the session
     may send to the child's model as both are then, and otherwise sends nothing.
