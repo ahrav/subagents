@@ -66,3 +66,6 @@ Each slice lands with its tests.
 4. Evals: tool adherence, launch cost, scout models, decision models.
 5. The strip, the screen and `/subagents`.
 6. Standing roles, after a trial.
+7. Decision models, if a use proves its worth. The feature is opt-in: a setting in `subagents.json` names the model, and
+   without that setting the package calls no decision model and needs no key for one. The first candidate is `wait_for`,
+   where the model would judge whether a change in the output is worth waking the session.
