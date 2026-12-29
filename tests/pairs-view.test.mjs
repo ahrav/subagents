@@ -29,7 +29,22 @@ await run("when one of a pair is stopped, the other's answer still arrives", {},
   await until(() => s.notices().length === 2, "the quick one's answer");
   assert.match(s.notices()[1], /quick one/);
   assert.doesNotMatch(s.notices()[1], /enough/);
-  s.ends = 1;
+  s.ends(s.requests(1).slice(2).find((r) => r.model !== quick).pid);
+  s.lost = [`${name} 1`];
+});
+
+await run("a twin that goes on before the other is through leaves its answer behind", {}, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "if mkdir ../first 2>/dev/null; then until [ -e go ]; do sleep 0.1; done; fi" }), { text: "a view" }), { name: "race", pair: true }), { text: "ok" });
+  await until(() => s.requests(1).length === 3, "one of them at its second step");
+  await sleep(700);
+  assert.equal(s.notices().length, 0);
+  const name = s.requests(1).at(-1).model.startsWith("gpt") ? "race-openai" : "race-anthropic";
+  await s.prompt(call("steer_subagent", { agent_id: name, message: script({ text: "a second thought" }) }), { text: "ok" });
+  await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both answers of that twin");
+  for (const text of ["a view", "a second thought"]) assert.match(s.notices().join("\n"), new RegExp(`name="${name}" state="done"[^>]*>\\n${text}\\n`));
+  await s.idle();
+  await s.prompt(call("bash", { command: "touch go" }), { text: "ok" });
+  await until(() => s.notices().join("").match(/<subagent /g)?.length === 3, "the other's answer");
 });
 
 await run("a challenge hands one child the other's answer", {}, async (s) => {
@@ -42,7 +57,7 @@ await run("a pair fails to start when only one family is there", { settings: { e
   await s.prompt(agent(script({ text: "k" }), { pair: true }), { text: "ok" });
   await s.settled(1);
   assert.match(s.results("Agent")[0].text, /No model outside the family anthropic/);
-  s.errors = 1;
+  s.fails(1, /^No model outside the family anthropic/);
   assert.equal(s.requests(1).length, 0);
 });
 
@@ -50,6 +65,20 @@ await run("a result names the model that gave it when the child changed models",
   await s.prompt(agent(script(call("bash", { command: "true" }), { text: "switched" })), { text: "ok" });
   await until(() => s.notices().length === 1, "the result");
   assert.match(s.notices()[0], /model="scripted\/gpt-one"[^]*started on scripted\/claude-one/);
+});
+
+await test("a later run of the session still knows on which model a child answered", { timeout: 60_000 }, async (t) => {
+  let s = Session.start({ extensions: { "switch.ts": `export default (pi) => { if (process.env.PI_SUBAGENTS_DEPTH) pi.on("turn_end", async (_e, ctx) => { if (ctx.model.id === "claude-one") await pi.setModel(ctx.modelRegistry.find("scripted", "gpt-one")); }); };` } });
+  t.after(() => s.child.kill("SIGKILL"));
+  await s.prompt(agent(script(call("bash", { command: "true" }), { text: "switched" }), { name: "author", model: "claude-one", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  await s.stop({ keep: true });
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  await s.prompt(call("get_subagent_result", { agent_id: "author" }), agent(script({ text: "seen" }), { subagent_type: "reviewer", against: "author", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("get_subagent_result")[0].text, /model="scripted\/gpt-one"/);
+  assert.match(s.results("Agent")[0].text, /state="done" role="reviewer" model="scripted\/claude-one"/);
+  await s.stop();
 });
 
 const theme = { fg: (_c, t) => t };

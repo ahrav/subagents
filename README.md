@@ -82,8 +82,9 @@ These calls fail when no second family is usable. The `reviewer` role prefers an
 its models is usable, it takes one of another family, and the answer says which.
 
 With logins at more than one provider, list the models you want in `enabledModels`. Without that list a child runs at the
-provider of your session, unless the call, a role file of yours or a setting names another one as `provider/model`. A
-role file of the project chooses no other provider.
+provider of your session, unless the call, a setting or a role file in `~/.pi/agent/agents/` names another one as
+`provider/model`. A role file of a project or of another package names a model alone: its model is looked for at your
+session's provider.
 
 ## Roles
 
@@ -98,7 +99,8 @@ role file of the project chooses no other provider.
 
 The first model of the list that your session can use runs. With none of them, and no second family to take, the child
 runs on your session's model and the answer to the call says so. When `enabledModels` is set, or `--models` or
-`/scoped-models` holds your session to a list, children and their own children use those models only.
+`/scoped-models` holds your session to a list, children and their own children use those models and the one that your
+session runs on. A list that fits no model counts as none.
 
 A Markdown file in `~/.pi/agent/agents/` or, in a trusted project, `.agents/agents/` or `.pi/agents/` adds a role or
 replaces one. The later place wins:
@@ -115,21 +117,26 @@ Write tests for the change in the brief. Run them, and break the code once to se
 ```
 
 `tools` also takes `mcp:server` and `mcp:server/tool` with
-[pi-mcp-adapter](https://www.npmjs.com/package/pi-mcp-adapter), and `skills` takes skill names or paths.
+[pi-mcp-adapter](https://www.npmjs.com/package/pi-mcp-adapter), and `skills` takes names of skills that your session has.
+In your own role files it takes paths too.
 
 `delegates: false` keeps the `Agent` tools out of a role without a `tools` list.
 
 A role file with `enabled: false` gives no role, and takes the name from the places before it. So does one with
 `disallowed_tools`, `excludeTools`, `isolated`, `extensions: false`, `exclude_extensions`, `permission`, `max_turns` or
-`toolBudget`. These keys bound a role in other packages and have no effect here. The start of the session and a call for
-the role say why. A list under `extensions` has no effect either: the role runs, and the answer to the call says so.
+`toolBudget`. These keys bound a role in other packages and have no effect here. A file that does not
+read, has no description or names no level that there is takes the role of its name away too, since an earlier role of that
+name can do more. The start of the session and a call for the role say why. A list under `extensions` has no effect either: the role runs, and the answer to the call says so.
 
 The model and level in a call win over the role's. A model that cannot run fails the call, also where only another
-provider or, for an id such as `us.anthropic.claude-opus-5-6`, only another route has it.
+provider or, for an id such as `us.anthropic.claude-opus-5-6` or `azure/gpt-6.2`, only another route has it.
 
 `resume` continues a child as it was started. A call that names another model or folder with it, or asks for a pair, fails.
-Another role, level or name is not taken, and the answer says so. A message to a child, also to one at work, fails once
-your list no longer has the child's model.
+Another role, level or name is not taken, and the answer says so. A message to a child fails when
+your session may not send to the child's model as things stand: your list no longer has it, or you have no list and it is
+at another provider that nobody named. For a child at work the model that it runs on now counts. A child that ended ahead
+of its first answer has no session to go on in, so a message to it fails too. `against` with `resume` needs an answer that
+is whole.
 
 `Agent` refuses `schedule`, `isolated` and `max_turns`, which other packages take, and its answer names the way to do each
 here.
@@ -137,24 +144,33 @@ here.
 ## Behavior
 
 - A child succeeds when its last message stopped by itself and holds text. Anything else is a failure. The failure
-  carries the text so far and the path of the session, and a message to the child continues it.
+  carries the text so far and the path of the session, and a message to the child continues it. It says how many messages
+  the child had not read.
 - When a provider stops a child's request for its content, the result gives the provider's words. A call with the same
   brief is then refused under every name, role and model, in this session, its later runs and its forks. While the child
   is still being sent again, such a call is refused too, and it may go out once an answer has come.
+- A message to a child behind such a stop would send its stopped request again. An extension that guards stops takes it.
+  Where the child can lack that extension, because of `--no-extensions` or of a list under `extensions`, the message fails.
 - When an extension throws in a child, the result names it. When a child's process ends badly behind a whole answer, the
   child is done and the result says how the process ended.
 - A brief goes out once the child has its model at the address that your session has. An extension that sets another
   address has to be loaded in the child too.
-- What stands in a role file and in the call reaches the child by files that only you can read and by its pipe. Its
-  command line, which every user of the host can read, has neither.
+- What stands in a role file and in the call reaches the child by files that only you can read and by its pipe. Every
+  user of the host can read a command line, and the child's has ids, names of models, levels and tools, and paths alone.
 - Children keep their sessions beside yours. If yours keeps no file, theirs lie in a temporary folder until you quit.
 - A child is trusted in your session's own folder if the session is. In another one it is trusted where pi's list of
   trusted folders or `defaultProjectTrust` says so.
 - A result arrives at the end of the current tool step, before the session settles, or at once when it is idle. Results
-  that are ready together arrive together. After Escape they wait for your next message.
-- In a program that runs pi inside, a child is a pi process of its own. It loads the extensions that pi finds or the
-  `extensions` of the settings, and not what the program gave its session. The answer to the call says so.
-- `/reload` leaves children running. Quitting stops them, and a later run of the session can continue them.
+  that are ready together arrive together. After Escape they wait for your next message. A result that is on its way still
+  arrives when a message starts the child's next pass.
+- A child keeps what `--no-extensions`, `--no-context-files`, `--no-skills`, `--no-mcp` and `--exclude-tools` took from
+  your session. `--tools` names what your session calls itself; a child has the tools of its role.
+- In a program that runs pi inside, no child starts until `extensions` in the settings lists what it may load, since pi
+  cannot say what the program gave its session.
+- `/reload` leaves children running, except where it brings another version of this package that cannot take them over:
+  they end then, and the session hears of it. Quitting stops children, and a later run of the session can continue them.
+  Where the session crashed, that run names the children that ended with it, beside your next message. Waits end with the
+  session and with a reload.
 - `pi -p` stays until its children and waits are through.
 - After three rate limits in ten minutes a child goes one effort level down, to `high` at the lowest. It goes up again
   after thirty quiet minutes.
@@ -168,7 +184,7 @@ here.
 |---|---|---|
 | `maxConcurrent` | 16 | Children at work at once. Later ones wait in line |
 | `maxDepth` | 2 | Levels of children below the main session |
-| `extensions` | `"all"` | What a child loads: the extensions that your session loads, also those of its command line, or a list of paths. A list makes children lighter. Extensions that a role's tools come from are added |
+| `extensions` | `"all"` | What a child loads: the extensions that your session loads, also those of its command line, or a list of paths. A list makes children lighter. Extensions that a role's tools come from are added, also one that takes the place of a tool of pi |
 | `stallMinutes` | 20 | A child whose model sends nothing for this long is stopped |
 | `key` | `"alt+w"` | Opens the screen. An empty text binds no key |
 | `models` | `[]` | Models to try after the role's own |
@@ -200,7 +216,7 @@ milliseconds. Medians on generated runs, 100 by 40 cells, Node 26:
 | 3.3 MB | 500 | 4 ms | under 0.01 ms | 5 ms |
 | 35 MB | 5,000 | 37 ms | under 0.01 ms | 46 ms |
 
-The screen has no timer while its child is at rest.
+While no child is at work the screen draws nothing by itself.
 
 ## Other extensions
 
@@ -208,8 +224,8 @@ An extension can meet this one on `pi.events`:
 
 - `subagents:roles` carries an array. Push the path of a directory with role files into it.
 - `subagents:begun` comes each time a pass is put in line, ahead of its start and of the tool's result: id, name, role,
-  label, model, effort, working directory, the folder of its session, `pass`, `task` with the whole text, and `call`, the
-  id of the tool call. Where the user started it there is no `call`.
+  label, model, effort, working directory, the folder of its session, `pass`, `task` with the whole text so far, and `call`, the
+  id of the tool call. A message that joins the text in line comes with `became: brief`. Where the user started it there is no `call`.
 - `subagents:told` comes behind a message that the user sent by the screen or by `/subagents tell`: id, `bytes`, and what
   `became` of it.
 - `subagents:ended` carries a record of each finished pass: id, name, role, state, model, effort, turns, cost, duration and

@@ -25,8 +25,8 @@ export interface Role {
   file: string;
   /** True where the file lists extensions, which has no effect here. */
   lists: boolean;
-  /** True for a file of the project. Its models choose no provider: only the user does that. */
-  ofProject: boolean;
+  /** True for a file of the user's own directory. Only the user chooses a provider, so the models of another file name none. */
+  ofUser: boolean;
 }
 
 /** Keys by which role files of other packages bound a role, each with the way to do that here. A role never runs without its bound. */
@@ -48,7 +48,7 @@ function binds(key: string, value: unknown): boolean {
   return key === "extensions" ? ["none", "false"].includes(word) || (Array.isArray(value) && !value.length) : !["", "none", "false", "0"].includes(word);
 }
 
-/** Thrown for a role that must not run. Its name is then taken from the roles of the earlier places too. */
+/** Thrown for a role that must not run. Its name is then taken from the roles of the earlier places too, since one of those can do more than this file allows. */
 class Refused extends Error {
   readonly role: string;
   constructor(role: string, message: string) {
@@ -61,14 +61,14 @@ export const PACKAGED = fileURLToPath(new URL("../agents", import.meta.url));
 
 const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : typeof value === "string" ? value.split(",") : []).map((v) => v.trim()).filter(Boolean);
 
-/** Reads one role file. Throws when it has no description or names an unknown effort level. */
+/** Reads one role file. Throws when it does not read, has no description or names an unknown effort level. */
 export function parseRole(text: string, file: string): Role {
   const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(text);
   const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : path.basename(file, ".md");
   if (frontmatter.enabled === false || frontmatter.enabled === "false") throw new Refused(name, `${file}: the role "${name}" is turned off by enabled: false.`);
   const bound = BOUNDS.find(([key]) => binds(key, frontmatter[key]));
   if (bound) throw new Refused(name, `${file}: the role "${name}" does not run, since ${bound[0]} has no effect here. ${bound[1]}`);
-  if (typeof frontmatter.description !== "string" || !frontmatter.description) throw new Error(`${file}: a role needs a description`);
+  if (typeof frontmatter.description !== "string" || !frontmatter.description) throw new Refused(name, `${file}: a role needs a description`);
   const role: Role = {
     name,
     description: frontmatter.description.replace(/\s+/g, " ").trim(),
@@ -80,11 +80,11 @@ export function parseRole(text: string, file: string): Role {
     prompt: body.trim(),
     file,
     lists: !["", "true", "all"].includes(String(frontmatter.extensions ?? "")),
-    ofProject: false,
+    ofUser: false,
   };
   const thinking = frontmatter.thinking;
   if (typeof thinking === "string" && thinking && thinking !== "inherit") {
-    if (!isEffort(thinking)) throw new Error(`${file}: thinking "${thinking}" is not a level`);
+    if (!isEffort(thinking)) throw new Refused(name, `${file}: thinking "${thinking}" is not a level`);
     role.thinking = thinking;
   }
   if (frontmatter.family === "other") role.family = "other";
@@ -93,31 +93,32 @@ export function parseRole(text: string, file: string): Role {
   return role;
 }
 
-/** The roles by name, those that must not run by name with the reason, and a line for each file that gives none. */
+/** The roles by name, those that must not run by name with the reason, and a line for each file or folder that gives none. */
 export interface Roles {
   roles: Map<string, Role>;
   refused: Map<string, string>;
   problems: string[];
 }
 
-function readDir(dir: string, { roles, refused, problems }: Roles, ofProject = false): void {
+function readDir(dir: string, { roles, refused, problems }: Roles, ofUser = false): void {
   let names: string[];
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(".md")).sort();
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") problems.push(`${dir} does not read: ${(error as Error).message}`);
     return;
   }
   for (const name of names) {
     const file = path.join(dir, name);
     try {
       const role = parseRole(fs.readFileSync(file, "utf8"), file);
-      roles.set(role.name, { ...role, ofProject });
+      roles.set(role.name, { ...role, ofUser });
       refused.delete(role.name);
     } catch (error) {
-      problems.push((error as Error).message);
-      if (!(error instanceof Refused)) continue;
-      roles.delete(error.role);
-      refused.set(error.role, error.message);
+      const [role, message] = error instanceof Refused ? [error.role, error.message] : [path.basename(name, ".md"), `${file} does not read: ${(error as Error).message}`];
+      problems.push(message);
+      roles.delete(role);
+      refused.set(role, message);
     }
   }
 }
@@ -128,7 +129,8 @@ function readDir(dir: string, { roles, refused, problems }: Roles, ofProject = f
  */
 export function loadRoles(agentDir: string, cwd: string, trusted: boolean, fromPackages: readonly string[] = []): Roles {
   const into: Roles = { roles: new Map(), refused: new Map(), problems: [] };
-  for (const dir of [PACKAGED, ...fromPackages, path.join(agentDir, "agents")]) readDir(dir, into);
-  if (trusted) for (const dir of [".agents", CONFIG_DIR_NAME]) readDir(path.join(cwd, dir, "agents"), into, true);
+  for (const dir of [PACKAGED, ...fromPackages]) readDir(dir, into);
+  readDir(path.join(agentDir, "agents"), into, true);
+  if (trusted) for (const dir of [".agents", CONFIG_DIR_NAME]) readDir(path.join(cwd, dir, "agents"), into);
   return into;
 }

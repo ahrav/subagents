@@ -2,7 +2,7 @@
 // `SCRIPT:<json>` sets the steps, and the count of assistant messages after it picks the step. Past the last step it says "DONE".
 // A step is { text?, tools?: [{ name, arguments }], delayMs?, error?, times?, stop?, hang? }. `times` limits `error` to the first requests of the process.
 // Each request is appended to SCRIPT_LOG, with what the conversation so far has of failed calls (`errors`), of calls without a result (`missing`) and of
-// lines on a child's extensions and process (`faults`). With SCRIPT_SECOND a provider `second` answers in the same way.
+// lines on a child's extensions and process (`faults`). SCRIPT_LOG.nested has the failed calls that tools made. With SCRIPT_SECOND a provider `second` answers in the same way.
 import * as fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
@@ -30,6 +30,10 @@ function scriptIn(text: string): any[] | undefined {
 
 export default function (pi: any) {
   let failures = 0;
+  // A call that a tool makes stands in no conversation.
+  pi.on("tool_execution_end", (e: any) => {
+    if (e.isError && e.parentToolCallId && process.env.SCRIPT_LOG) fs.appendFileSync(`${process.env.SCRIPT_LOG}.nested`, `${JSON.stringify([e.toolCallId, textOf(e.result).slice(0, 200)])}\n`);
+  });
   const model = (id: string, reasoning = true) => ({ id, name: id, reasoning, input: ["text"], cost: zero(), contextWindow: 200_000, maxTokens: 8000, thinkingLevelMap: { xhigh: "xhigh" } });
   const provider = (name: string, models: any[]) => pi.registerProvider(name, {
     name,

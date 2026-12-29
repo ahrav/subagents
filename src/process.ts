@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import { JsonlReader } from "./jsonl.ts";
 import { type KillTarget, finish, procTable, terminate } from "./proctree.ts";
@@ -33,32 +33,67 @@ const real = (file: string): string => {
   }
 };
 
-/** Whether this process is pi: a script of the pi package that runs this session, or pi's own binary. Another program can run a session inside. */
-export function isPi(): boolean {
+/** The pi package that runs this session, with the script of its command `pi` where it has one. */
+function runner(): { home: string; script?: string } {
   const home = real(getPackageDir());
-  const script = process.argv[1];
-  return dirname(real(process.execPath)) === home || (script !== undefined && real(script).startsWith(home + sep));
-}
-
-/** The command for a child, from the pi that runs this session. Only a program that brings no Node and no pi script of its own takes `pi` from PATH. */
-export function piCommand(args: string[]): { command: string; args: string[] } {
-  const home = real(getPackageDir());
-  if (dirname(real(process.execPath)) === home) return { command: process.execPath, args };
-  if (isPi()) return { command: process.execPath, args: [process.argv[1]!, ...args] };
   try {
     const { bin } = JSON.parse(readFileSync(join(home, "package.json"), "utf8")) as { bin?: { pi?: string } };
-    if (bin?.pi && /^(node|bun)(\.exe)?$/.test(basename(process.execPath).toLowerCase())) return { command: process.execPath, args: [join(home, bin.pi), ...args] };
+    if (bin?.pi) return { home, script: real(join(home, bin.pi)) };
   } catch {}
-  return { command: "pi", args };
+  return { home };
 }
 
-/** What a command line of pi says about extensions. A file gets its whole path, and a package keeps its name. */
-export function extensionFlags(argv: readonly string[]): { files: string[]; alone: boolean } {
-  const files = argv.flatMap((word, i) => {
-    const file = argv[i + 1];
-    return (word === "-e" || word === "--extension") && file !== undefined ? [/^(npm|git|github|https?|ssh|builtin|file):|^~/.test(file) ? file : resolve(file)] : [];
-  });
-  return { files, alone: argv.includes("--no-extensions") || argv.includes("-ne") };
+/** Whether this process is pi's own binary. Another program that is built into one file counts its own folder as the home of its pi. */
+const isBinary = (home: string): boolean => dirname(real(process.execPath)) === home && /^pi(\.exe)?$/i.test(basename(process.execPath));
+
+/** Whether this process is pi: a command script of the package that runs this session, or pi's own binary. Another program can run a session inside. */
+export function isPi(): boolean {
+  const { home, script } = runner();
+  const own = process.argv[1];
+  return isBinary(home) || (own !== undefined && [script, join(home, "dist", "cli.js")].includes(real(own)));
+}
+
+/** The command for a child, from the pi that runs this session. Throws where that pi has no command which this process can start. */
+export function piCommand(args: string[]): { command: string; args: string[] } {
+  const { home, script } = runner();
+  if (isBinary(home)) return { command: process.execPath, args };
+  const own = isPi() ? process.argv[1] : script;
+  if (own === undefined || !/^(node|bun)(\.exe)?$/.test(basename(process.execPath).toLowerCase())) throw new Error(`the pi in ${home} has no command that this program can start`);
+  return { command: process.execPath, args: [own, ...args] };
+}
+
+/** What a command line of pi keeps from the session, or adds to it, and a child has to be told as well. */
+export interface Given {
+  /** Extensions by `-e`. A file has its whole path, and a package keeps its name. */
+  files: string[];
+  /** True where pi was told to look for no extension. */
+  alone: boolean;
+  /** Tools by `--exclude-tools`. */
+  excluded: string[];
+  /** The flags that turn off context files, skills and MCP servers. */
+  off: string[];
+}
+
+const OFF = new Map([["--no-context-files", "--no-context-files"], ["-nc", "--no-context-files"], ["--no-skills", "--no-skills"], ["-ns", "--no-skills"], ["--no-mcp", "--no-mcp"]]);
+/** The other options of pi that take the next word, which is then no option. */
+const TAKES = new Set(["--mode", "--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--name", "-n", "--session", "--session-id", "--fork", "--session-dir", "--models", "--tools", "-t", "--thinking", "--export", "--skill", "--prompt-template", "--theme"]);
+
+export function givenBy(argv: readonly string[]): Given {
+  const given: Given = { files: [], alone: false, excluded: [], off: [] };
+  for (let i = 0; i < argv.length; i += 1) {
+    const word = argv[i]!;
+    const off = OFF.get(word);
+    if (word === "--") break;
+    if (word === "--no-extensions" || word === "-ne") given.alone = true;
+    if (off) given.off.push(off);
+    const next = argv[i + 1];
+    if (next === undefined) break;
+    if (word === "--extension" || word === "-e") given.files.push(/^(npm|git|github|https?|ssh|builtin|file):|^~/.test(next) ? next : resolve(next));
+    else if (word === "--exclude-tools" || word === "-xt") given.excluded.push(...next.split(",").map((tool) => tool.trim()).filter(Boolean));
+    else if (!TAKES.has(word)) continue;
+    i += 1;
+  }
+  return given;
 }
 
 /** One `pi --mode rpc` process in a process group of its own. It leaves when its stdin closes, so it ends with this process. */

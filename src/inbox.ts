@@ -61,8 +61,14 @@ export class Inbox {
     this.schedule();
   }
 
-  withdraw(id: string): void {
-    this.notices.delete(id);
+  /** True where the notice was still here. */
+  withdraw(id: string): boolean {
+    return this.notices.delete(id);
+  }
+
+  /** Keeps notices until the user's next message. */
+  hold(): void {
+    this.held = true;
   }
 
   started(): void {

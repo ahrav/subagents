@@ -25,7 +25,8 @@ await run("a role with a bound that has no effect here does not run, and no othe
   assert.match(open, /state="done"/);
   for (const [i, line] of Object.values(others).entries()) assert.match(s.results("Agent")[3 + i].text, new RegExp(`does not run, since ${line.split(":")[0]} has no effect here\\.`));
   assert.equal(s.requests(1).length, 1);
-  s.errors = 2 + Object.keys(others).length;
+  s.fails(1, /is turned off by enabled: false/);
+  s.fails(1 + Object.keys(others).length, /does not run, since/);
   assert.ok(s.records.some((r) => r.method === "notify" && /turned off[^]*/.test(r.message) && /disallowed_tools/.test(r.message)), "the session's start names both files");
 });
 
