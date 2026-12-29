@@ -1,5 +1,5 @@
 // Runs real models in real pi sessions and grades what they did with the tools. It costs money.
-//   npm run eval -- --models claude-opus-5-6,gpt-6.2-astra --repeats 3 --only waits
+//   npm run eval -- --models claude-opus-5-6,gpt-6.2-astra --repeats 3 --only fanout,pair
 // Credentials, custom models and enabled models come from the agent directory in EVAL_AGENT_DIR (default ~/.pi/agent).
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const source = process.env.EVAL_AGENT_DIR ?? path.join(os.homedir(), ".pi/agent");
 const { values } = parseArgs({ options: { models: { type: "string", default: "claude-opus-5-6" }, repeats: { type: "string", default: "1" }, only: { type: "string" }, thinking: { type: "string", default: "low" }, out: { type: "string" }, parallel: { type: "string", default: "6" } } });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const { enabledModels, retry } = JSON.parse(fs.readFileSync(path.join(source, "settings.json"), "utf8"));
 
 class Live {
   constructor(model, files) {
@@ -20,8 +21,8 @@ class Live {
     this.cwd = path.join(this.dir, "work");
     fs.mkdirSync(agentDir);
     fs.mkdirSync(this.cwd);
-    for (const file of ["auth.json", "models.json"]) if (fs.existsSync(path.join(source, file))) fs.copyFileSync(path.join(source, file), path.join(agentDir, file));
-    const { enabledModels, retry } = JSON.parse(fs.readFileSync(path.join(source, "settings.json"), "utf8"));
+    // Links, so a run that breaks off leaves no copy of a login behind.
+    for (const file of ["auth.json", "models.json"]) if (fs.existsSync(path.join(source, file))) fs.symlinkSync(path.resolve(source, file), path.join(agentDir, file));
     fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ enabledModels, retry }));
     fs.writeFileSync(path.join(agentDir, "subagents.json"), JSON.stringify({ roles: { worker: { model: "claude-haiku-5-5", thinking: "low" }, researcher: { model: "claude-haiku-5-5", thinking: "low" }, reviewer: { thinking: "low" }, judge: { thinking: "low" } } }));
     for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(this.cwd, name), text, { mode: 0o755 });
@@ -155,8 +156,15 @@ const CASES = {
 
 const FILES = { "a.txt": lines(17), "b.txt": lines(41), "c.txt": lines(63), "notes.txt": "Title: Tidal Locks\nAuthor: Ngozi Okafor\nYear: 1987\n", "build.sh": "#!/bin/sh\necho compiling\nsleep 25\necho wrote artifact-7731\n", "slow.sh": "#!/bin/sh\nsleep 15\necho ok\n" };
 
+const names = values.only?.split(",") ?? Object.keys(CASES);
+const unknown = names.filter((name) => !Object.hasOwn(CASES, name));
+const counts = ["repeats", "parallel"].filter((key) => !/^[1-9]\d*$/.test(values[key]));
+if (unknown.length || counts.length || !values.models) {
+  console.error([...unknown.map((name) => `There is no case "${name}". Cases: ${Object.keys(CASES).join(", ")}.`), ...counts.map((key) => `--${key} takes a whole number from 1.`), ...(values.models ? [] : ["--models names no model."])].join("\n"));
+  process.exit(2);
+}
 const jobs = [];
-for (const model of values.models.split(",")) for (const name of Object.keys(CASES)) if (!values.only || values.only.split(",").includes(name)) for (let n = 0; n < Number(values.repeats); n++) jobs.push({ model, name });
+for (const model of values.models.split(",")) for (const name of names) for (let n = 0; n < Number(values.repeats); n++) jobs.push({ model, name });
 const done = [];
 await Promise.all(
   Array.from({ length: Number(values.parallel) }, async () => {
@@ -182,3 +190,4 @@ for (const model of new Set(done.map((d) => d.model))) {
   const mine = done.filter((d) => d.model === model);
   console.log(`${model}: ${mine.filter((d) => !d.failed.length).length} of ${mine.length} passed, $${mine.reduce((a, d) => a + d.cost, 0).toFixed(2)}`);
 }
+if (done.some((d) => d.failed.length)) process.exitCode = 1;

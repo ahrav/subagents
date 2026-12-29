@@ -35,6 +35,11 @@ test("a name that fits several models, or none, is an error that lists names", (
   assert.throws(() => findModel(all, "opus"), /fits several: .*claude-opus-5-6/);
   assert.throws(() => findModel(all, "gemini"), /unavailable here\. Available: .*glm-5\.3/);
   assert.throws(() => findModel(all, ""), /unavailable/);
+  // A named provider holds, also where another one has the same model.
+  assert.equal(findModel(all, "openrouter/claude-opus-5-6", "amazon-bedrock"), opusRouter);
+  assert.equal(findModel([opus, opusRouter], "Amazon-Bedrock/opus 5.6", "openrouter"), opus);
+  assert.equal(findModel(all, "anthropic/opus 5.6", "amazon-bedrock"), opusRouter);
+  for (const text of ["amazon-bedrock/claude-opus-5-6", "amazon-bedrock/opus"]) assert.throws(() => findModel([opusRouter], text, "openrouter"), /unavailable here\. Available: openrouter\//, text);
 });
 
 test("the first usable model outside the avoided families is taken", () => {
