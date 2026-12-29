@@ -84,8 +84,9 @@ The design follows a review of how subagent tools were used across a large set o
 18. A brief goes to a provider that the call, a role file of the user, a setting or
     the user's own list of models names, or to the one that the session runs on. A
     login alone chooses none, and neither does a role file of a project or a package.
-    A child gets the session's list at its start, or the word that there is none, and
-    so do its own children.
+    A child gets the session's list at its start, and so do its own children. In the
+    session's own folder it also hears that there is none. In another folder the
+    settings that count there decide.
 19. A child goes on as it was started. `resume` with another model or folder, or
     with `pair`, sends nothing. Each message and each start asks whether the session
     may send to the child's model as both are then, and otherwise sends nothing.

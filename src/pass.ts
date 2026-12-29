@@ -240,10 +240,8 @@ export class Pass {
     if (this.outcome) return "over";
     this.open += 1;
     try {
-      await this.process.request({ type: "abort" });
-      return await this.steer(message);
-    } catch {
-      return "over";
+      const cut = await this.process.request({ type: "abort" }).then(() => true, () => false);
+      return cut ? await this.steer(message) : "over";
     } finally {
       this.open -= 1;
       this.maybeFinish();
