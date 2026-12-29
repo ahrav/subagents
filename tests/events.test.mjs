@@ -33,6 +33,7 @@ test("another extension brings a role and hears of every end, also of one during
     await s.settled(3);
     await s.rpc({ type: "prompt", message: "/again" });
     await until(() => ended().length === 2, "the second end");
+    assert.deepEqual([ended()[1].name, ended()[1].state], ["second", "done"]);
     await until(() => s.notices().length === 2, "the second result");
     await sleep(200);
     const file = (await s.rpc({ type: "get_state" })).data.sessionFile;

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { piCommand } from "../src/process.ts";
 import { Session, agent, alive, call, entry, pi, run, script, sleep, until } from "./support/session.mjs";
 
 const RELOAD = `import * as fs from "node:fs"; export default (pi) => {
@@ -10,6 +11,15 @@ const RELOAD = `import * as fs from "node:fs"; export default (pi) => {
   pi.on("session_start", (e) => { if (e.reason === "reload") fs.writeFileSync(process.env.SCRIPT_LOG + ".reloaded", ""); });
 };`;
 const childText = (s) => s.requests(1).map((r) => r.last);
+
+test("a child starts from the session's entry script where that is pi's, and from PATH where another program runs pi inside", (t) => {
+  const own = process.argv[1];
+  t.after(() => (process.argv[1] = own));
+  process.argv[1] = pi;
+  assert.deepEqual(piCommand(["x"]), { command: process.execPath, args: [pi, "x"] });
+  process.argv[1] = path.resolve(import.meta.filename);
+  assert.deepEqual(piCommand(["x"]), { command: "pi", args: ["x"] });
+});
 
 await run("a background result arrives once, by itself, with its cost", {}, async (s) => {
   await s.prompt(agent(script({ text: "child answer" })), { text: "launched" });
@@ -148,7 +158,8 @@ await run("after an abort, results wait for the user's next message", {}, async 
   await s.rpc({ type: "abort" });
   await s.settled(1);
   await sleep(2500);
-  assert.equal(s.requests(0).length, 2, "nothing woke the session");
+  assert.equal(s.requests(1).length, 1);
+  assert.deepEqual([s.requests(0).length, s.notices().length], [2, 0], "nothing woke the session");
   await s.prompt({ text: "back" });
   await s.settled(2);
   assert.equal(s.notices().length, 1);
@@ -169,8 +180,9 @@ await run("a child outlives a reload and its result still arrives", { extensions
   assert.match(s.notices()[0], /still here/);
 });
 
-await test("a child ends when its parent is killed", { timeout: 60_000 }, async () => {
+await test("a child ends when its parent is killed", { timeout: 60_000 }, async (t) => {
   const s = Session.start();
+  t.after(() => s.child.kill("SIGKILL"));
   await s.prompt(agent(script(call("bash", { command: "sleep 300" }))), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   const { pid } = s.requests(1)[0];
@@ -180,20 +192,24 @@ await test("a child ends when its parent is killed", { timeout: 60_000 }, async 
   await s.stop();
 });
 
-await test("quitting stops children, and the next run of the session can continue them", { timeout: 60_000 }, async () => {
-  const s = Session.start();
+await test("quitting stops children, and the next run of the session can continue them", { timeout: 60_000 }, async (t) => {
+  let s = Session.start();
+  t.after(() => s.child.kill("SIGKILL"));
   await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   const { pid } = s.requests(1)[0];
   assert.ok(alive(pid));
   await s.stop({ keep: true });
   await until(() => !alive(pid), "the child's end", 7000);
-  const again = Session.start({ dir: s.dir, args: ["--continue"] });
-  await again.prompt(call("get_subagent_result", {}), call("Agent", { description: "go on", resume: "kid", prompt: script({ text: "continued" }) }), { text: "ok" });
-  await until(() => again.notices().length === 1, "the result");
-  assert.match(again.results("get_subagent_result")[0].text, /kid: stopped/);
-  assert.match(again.notices()[0], /continued/);
-  await again.stop();
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  await s.prompt(call("get_subagent_result", {}), call("Agent", { description: "go on", resume: "kid", prompt: script({ text: "continued" }) }), { text: "ok" });
+  await until(() => s.notices().length === 1, "the result");
+  assert.match(s.results("get_subagent_result")[0].text, /kid: stopped/);
+  assert.match(s.notices()[0], /continued/);
+  const kids = fs.readdirSync(s.agentDir, { recursive: true }).filter((f) => /_kid-[0-9a-f]+\.jsonl$/.test(f));
+  assert.equal(kids.length, 1);
+  assert.match(fs.readFileSync(path.join(s.agentDir, kids[0]), "utf8"), /sleep 300[^]*continued/);
+  await s.stop();
 });
 
 await run("a silent model is a failure after the stall limit; a long tool run is not", { config: { stallMinutes: 0.1 } }, async (s) => {
@@ -206,6 +222,9 @@ await run("a silent model is a failure after the stall limit; a long tool run is
   await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");
   assert.match(s.notices().join("\n"), /name="silent" state="failed"[^]*sent nothing/);
   assert.match(s.notices().join("\n"), /name="busy" state="done"[^]*patience/);
+  const steps = Object.values(Object.groupBy(s.requests(1), (r) => r.pid)).map((all) => all.map((r) => r.at));
+  assert.deepEqual(steps.map((all) => all.length), [2, 2], "each child came to its second request");
+  assert.ok(steps.some(([from, to]) => to - from > 7500), "one of them behind a long tool run");
 });
 
 await run("three rate limits lower the child's effort by one level", {}, async (s) => {

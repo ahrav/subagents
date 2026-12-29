@@ -78,9 +78,11 @@ A second family can catch what the first one misses.
 - `pair: true` runs one brief on two families that do not see each other. Both answers arrive together.
 - `resume` with `against` hands a finished child the other's answer, for one round of challenge.
 
-These calls fail when no second family is usable. The `reviewer` role prefers another family than your session's. A
-second family that no role, setting or call names comes from your `enabledModels`, or without that list from the provider
-your session runs on, and the answer says which model it is.
+These calls fail when no second family is usable. The `reviewer` role prefers another family than your session's. Where none of
+its models is usable, it takes one of another family, and the answer says which.
+
+With logins at more than one provider, list the models you want in `enabledModels`. Without that list a child runs at the
+provider of your session, unless the call, the role file or a setting names another one as `provider/model`.
 
 ## Roles
 
@@ -118,13 +120,14 @@ Write tests for the change in the brief. Run them, and break the code once to se
 A role file with `enabled: false` gives no role, and takes the name from the places before it. So does one with
 `disallowed_tools`, `excludeTools`, `isolated`, `extensions: false`, `exclude_extensions`, `permission`, `max_turns` or
 `toolBudget`. These keys bound a role in other packages and have no effect here. The start of the session and a call for
-the role say why.
+the role say why. A list under `extensions` has no effect either: the role runs, and the answer to the call says so.
 
-The model and level in a call win over the role's. A model that cannot run fails the call. In `provider/model` the
-provider holds: the call fails where that provider lacks the model.
+The model and level in a call win over the role's. A model that cannot run fails the call, also where only another
+provider has it.
 
 `resume` continues a child as it was started. A call that names another model or folder with it, or asks for a pair, fails.
-Another role, level or name is not taken, and the answer says so.
+Another role, level or name is not taken, and the answer says so. It also fails once your list no longer has the child's
+model.
 
 `Agent` refuses `schedule`, `isolated` and `max_turns`, which other packages take, and its answer names the way to do each
 here.
@@ -136,6 +139,7 @@ here.
 - When a provider stops a child's request for its content, the result gives the provider's words. A call with the same
   brief is then refused under every name, role and model, in this session, its later runs and its forks. While the child
   is still being sent again, such a call is refused too, and it may go out once an answer has come.
+- When an extension throws in a child, the result names it.
 - A child is trusted in your session's own folder if the session is. In another one it is trusted where pi's list of
   trusted folders or `defaultProjectTrust` says so.
 - A result arrives at the end of the current tool step, before the session settles, or at once when it is idle. Results
@@ -154,7 +158,7 @@ here.
 |---|---|---|
 | `maxConcurrent` | 16 | Children at work at once. Later ones wait in line |
 | `maxDepth` | 2 | Levels of children below the main session |
-| `extensions` | `"all"` | What a child loads: every installed extension, or a list of paths. A list makes children lighter. Extensions that a role's tools come from are added |
+| `extensions` | `"all"` | What a child loads: the extensions that your session loads, also those of its command line, or a list of paths. A list makes children lighter. Extensions that a role's tools come from are added |
 | `stallMinutes` | 20 | A child whose model sends nothing for this long is stopped |
 | `key` | `"alt+w"` | Opens the screen. An empty text binds no key |
 | `models` | `[]` | Models to try after the role's own |
@@ -171,7 +175,8 @@ work. Nearly all of it is pi's start.
 | 8 | 0.89 s | 0.96 s | 0.98 s | 56 ms | 146 MB |
 | 16 | 0.91 s | 1.12 s | 1.14 s | 207 ms | 146 MB |
 
-`npm run bench` measures this again.
+`npm run bench` on the branch `evals` measures this again, and `npm run bench:ui` the next table. To go there:
+`git worktree add ../subagents-evals origin/evals`, then `npm ci`.
 
 ## Cost of the screen
 
@@ -185,8 +190,7 @@ milliseconds. Medians on generated runs, 100 by 40 cells, Node 26:
 | 3.3 MB | 500 | 4 ms | under 0.01 ms | 5 ms |
 | 35 MB | 5,000 | 37 ms | under 0.01 ms | 46 ms |
 
-`npm run bench:ui` measures this again, also on a session file that you name. The screen has no timer while its child is
-at rest.
+The screen has no timer while its child is at rest.
 
 ## Other extensions
 

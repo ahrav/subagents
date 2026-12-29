@@ -63,7 +63,7 @@ const TYPE = /^\{"type":"([a-z_]+)"/;
 const ROLE = /^\{"type":"message_(start|end)","message":\{"role":"([A-Za-z]+)"/;
 /** pi writes the request's id ahead of the type. */
 const RESPONSE = /^\{("id":"[^"]*",)?"type":"response"/;
-const WANTED = new Set(["turn_start", "agent_settled", "auto_retry_start", "compaction_start", "compaction_end", "extension_ui_request"]);
+const WANTED = new Set(["turn_start", "agent_settled", "auto_retry_start", "compaction_start", "compaction_end", "extension_ui_request", "extension_error"]);
 
 export function wantsLine(head: string): boolean {
   if (RESPONSE.test(head)) return true;
@@ -132,6 +132,7 @@ export class Pass {
   private quietSince = Date.now();
   private seenBytes = 0;
   private watchers = 0;
+  private threw = { times: 0, first: "" };
 
   constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: () => void = () => {}) {
     this.onAnswer = onAnswer;
@@ -247,6 +248,12 @@ export class Pass {
     this.process.kill();
   }
 
+  /** What extensions of the child threw, in one line. */
+  get faults(): string | undefined {
+    const { times, first } = this.threw;
+    return times ? `An extension of its session failed ${times === 1 ? "once" : `${times} times, first`}: ${first}` : undefined;
+  }
+
   private report(text: unknown): void {
     const report = parseReport(text);
     if (report?.type === "usage") addUsage(this.spent.usage, report.usage);
@@ -298,6 +305,10 @@ export class Pass {
         if (DIALOGS.has(String(record.method))) this.process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
         else if (record.method === "setStatus" && record.statusKey === REPORT_KEY) this.report(record.statusText);
         return;
+      case "extension_error":
+        this.threw.first ||= `${String(record.extensionPath).split("/").at(-1)}, ${String(record.event)}: ${String(record.error).slice(0, 300)}`;
+        this.threw.times += 1;
+        break;
       case "agent_settled":
         this.settled = true;
         this.enter("waiting");

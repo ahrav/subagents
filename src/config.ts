@@ -73,8 +73,9 @@ export function loadConfig(agentDir: string): { config: Config; problems: string
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
-  } catch {
-    return { config: { ...DEFAULTS }, problems: [] };
+  } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    return { config: { ...DEFAULTS }, problems: code === "ENOENT" ? [] : [`${file} cannot be read, so the defaults hold: ${message}`] };
   }
   const loaded = parseConfig(text, file);
   if (loaded.config.extensions !== "all") {

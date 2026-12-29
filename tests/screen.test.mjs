@@ -11,7 +11,7 @@ import { Screen, inOrder, layout } from "../src/screen.ts";
 import { Transcript, ribbon, summarize } from "../src/transcript.ts";
 import { until } from "./support/session.mjs";
 
-const plain = { fg: (_c, t) => t, bold: (t) => t, inverse: (t) => `[${t}]` };
+const plain = { fg: (_c, t) => t, bold: (t) => t, inverse: (t) => `\x1b[7m${t}\x1b[27m` };
 let dir;
 before(() => {
   initTheme("dark");
@@ -142,6 +142,7 @@ test("a step taller than the window is read through before the next one", async 
     reader.move(1, 0);
   }
   for (let i = 0; i < 30; i++) assert.ok(seen.has(`- item ${i}`), `item ${i} after ${presses} presses`);
+  assert.equal(reader.selected, 1);
 });
 
 const spent = { turns: 3, usage: { cost: { total: 0.123 } } };
@@ -194,7 +195,7 @@ test("every row fits at every size, in every state of the screen", async () => {
         if (key) s.press(key);
         const lines = s.draw();
         assert.ok(lines.length <= rows, `${columns}x${rows} after ${JSON.stringify(key)}: ${lines.length} rows`);
-        for (const l of lines) assert.ok(visibleWidth(l) <= columns + (l.match(/[[\]]/g)?.length ?? 0), `${columns}x${rows} after ${JSON.stringify(key)}: ${JSON.stringify(l)}`);
+        for (const l of lines) assert.ok(visibleWidth(l) <= columns, `${columns}x${rows} after ${JSON.stringify(key)}: ${JSON.stringify(l)}`);
       }
       s.screen.dispose();
       assert.equal(s.listeners.size, 0);

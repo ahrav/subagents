@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage:
 #   forbid-comment-markers.sh            scan every tracked file
-#   forbid-comment-markers.sh --staged   scan lines added by the staged diff
+#   forbid-comment-markers.sh --staged   scan lines added by the staged diff,
+#                                        without .png files; the first form reads them too
 #
 # Exit 1 on a match, 2 on a tool failure. The bracketed character keeps the
 # pattern from matching its own spelling in this file.

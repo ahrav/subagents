@@ -45,6 +45,7 @@ await run("a stop stays the reason where a waiting message or a grandchild wakes
   const said = s.notices().join("\n");
   for (const name of ["told", "parent"]) assert.match(said, new RegExp(`name="${name}" state="failed"[^>]*>\\nIt failed: ${STOP}\\.`));
   assert.doesNotMatch(said, /aborted/);
+  assert.equal(s.requests(2).length, 1, "the grandchild ran");
 });
 
 await run("behind a stop the result asks for no message, and a message that is taken leaves the words of the stop", guarded, async (s) => {
@@ -173,6 +174,7 @@ await run("while a stopped child is still being sent again, its brief waits for 
   assert.equal(s.requests(1).length, 3);
   await until(() => /name="kid" state="done"[^]*answered/.test(s.notices().join("\n")), "the answer");
   assert.match(s.notices().join("\n"), /name="in-line" state="failed"[^]*"kid" is still at work on it/);
+  assert.match(s.notices().join("\n"), /name="filler" state="done"[^>]*>\nshort/);
   await s.prompt(agent(twice, { name: "late", ...now }), { text: "ok" });
   await until(() => s.results("Agent").length === 5, "the call behind the answer", 30_000);
   assert.match(s.results("Agent").at(-1).text, /name="late" state="done"/);
@@ -189,7 +191,7 @@ await run("a call in line does not start once its brief was stopped", { config: 
 await test("the next run, another branch, a fork and the run behind a kill know the stopped brief", { timeout: 120_000 }, async (t) => {
   const back = `export default (pi) => pi.registerCommand("back", { description: "b", handler: async (id, ctx) => void (await ctx.navigateTree(id)) });`;
   let s = Session.start({ extensions: { "back.ts": back } });
-  t.after(() => s.child.exitCode ?? s.child.signalCode ?? s.kill());
+  t.after(() => s.child.kill("SIGKILL"));
   const refused = async (what) => {
     const before = s.requests(1).length;
     const seen = s.results("Agent").length;

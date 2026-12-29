@@ -73,10 +73,15 @@ The design follows a review of how subagent tools were used across a large set o
     knows counts as a stop.
 16. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
-17. A brief goes to a provider that the call, the role, a setting or the user's own
-    list of models names, or to the one that the session runs on.
+17. A brief goes to a provider that the call, the role file, a setting or the user's
+    own list of models names, or to the one that the session runs on. A login alone
+    chooses none.
 18. A child goes on as it was started. `resume` with another model or folder, or
-    with `pair`, sends nothing.
+    with `pair`, sends nothing. So does one for a model that has left the user's list.
+19. What an extension of a child throws is named in the child's result.
+20. Without a list in the settings a child loads the extensions that the session
+    loads: those of its command line, and what pi finds unless `--no-extensions`
+    stands there.
 
 ## Plan
 
@@ -85,7 +90,7 @@ Each slice lands with its tests.
 1. Core: launch, results, steering, resume, stop, queue, records, reload.
 2. `wait_for`.
 3. Families: `against`, `family: other`, pairs, one challenge round.
-4. Evals: tool adherence, launch cost, scout models, decision models.
+4. Evals, on the branch `evals`: tool adherence, launch cost, scout models, decision models.
 5. The strip, the screen and `/subagents`.
 6. Standing roles, after a trial.
 7. Decision models, if a use proves its worth. The feature is opt-in: a setting in `subagents.json` names the model, and

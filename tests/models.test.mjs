@@ -38,17 +38,23 @@ test("a name that fits several models, or none, is an error that lists names", (
   // A named provider holds, also where another one has the same model.
   assert.equal(findModel(all, "openrouter/claude-opus-5-6", "amazon-bedrock"), opusRouter);
   assert.equal(findModel([opus, opusRouter], "Amazon-Bedrock/opus 5.6", "openrouter"), opus);
-  assert.equal(findModel(all, "anthropic/claude-opus-5.6", "amazon-bedrock"), opusRouter, "the whole id of a route");
+  assert.equal(findModel(all, "openrouter/anthropic/claude-opus-5.6", "amazon-bedrock"), opusRouter);
   const direct = model("anthropic", "claude-opus-5.6");
-  assert.equal(findModel([opusRouter, direct], "anthropic/claude-opus-5.6", "openrouter"), direct, "a provider goes ahead of a route's id");
-  assert.throws(() => findModel([opusRouter, model("anthropic", "claude-haiku-5-5")], "anthropic/claude-opus-5.6", "openrouter"), /unavailable here/);
-  for (const text of ["amazon-bedrock/claude-opus-5-6", "amazon-bedrock/opus", "anthropic/opus 5.6"]) assert.throws(() => findModel([opusRouter], text, "openrouter"), /unavailable here\. Available: openrouter\//, text);
+  assert.equal(findModel([opusRouter, direct], "anthropic/claude-opus-5.6", "openrouter"), direct);
+  for (const text of ["amazon-bedrock/claude-opus-5-6", "amazon-bedrock/opus", "anthropic/claude-opus-5.6"]) assert.throws(() => findModel([opusRouter], text, "openrouter"), /unavailable here\. Available: openrouter\//, text);
 });
 
 test("the first usable model outside the avoided families is taken", () => {
   assert.equal(firstModel(all, ["gemini", "claude-opus-5-6", "astra"], "amazon-bedrock")?.model, opus);
   assert.equal(firstModel(all, ["claude-opus-5-6", "astra:max"], undefined, new Set(["anthropic"]))?.model, astra);
   assert.equal(firstModel(all, ["claude-opus-5-6"], undefined, new Set(["anthropic"])), undefined);
+});
+
+test("a text that names no provider keeps to the session's where the user has no list", () => {
+  assert.equal(findModel(all, "claude-opus-5-6", "openrouter", true), opusRouter);
+  assert.equal(findModel(all, "amazon-bedrock/claude-opus-5-6", "openrouter", true), opus);
+  assert.throws(() => findModel(all, "astra", "openrouter", true), /unavailable here\. Available: [^]*amazon-bedrock\/global\.openai\.gpt-6\.2-astra/);
+  assert.equal(firstModel(all, ["astra", "claude-opus-5-6"], "openrouter", undefined, true)?.model, opusRouter);
 });
 
 test("a level the model lacks is lowered and named", () => {

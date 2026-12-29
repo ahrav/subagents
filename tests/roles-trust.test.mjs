@@ -8,11 +8,11 @@ import { Session, agent, run, script } from "./support/session.mjs";
 const now = { run_in_background: false };
 
 /** Bounds of other packages, by the role that has each. */
-const others = { a: "excludeTools: bash", b: "extensions: false", c: "exclude_extensions: some-package", d: "toolBudget: { hard: 5 }", e: "permission:\n  bash: deny" };
+const others = { a: "excludeTools: bash", b: "extensions: false", c: "exclude_extensions: some-package", d: "toolBudget: { hard: 5 }", e: "permission:\n  bash: deny", f: "extensions: []" };
 
 await run("a role with a bound that has no effect here does not run, and no other place stands in for it", { args: ["--approve"], files: {
-  ".pi/agents/worker.md": "---\ndescription: d\nenabled: false\n---\n",
-  ".agents/agents/careful.md": "---\ndescription: d\ndisallowed_tools: bash, write\n---\n",
+  ".pi/agents/worker.md": "---\nenabled: false\n---\n",
+  ".agents/agents/careful.md": "---\ndisallowed_tools: bash, write\n---\n",
   ".pi/agents/open.md": "---\ndescription: d\nisolated: false\nmax_turns: 0\nextensions: true\n---\n",
   ...Object.fromEntries(Object.entries(others).map(([name, line]) => [`.pi/agents/${name}.md`, `---\ndescription: d\n${line}\n---\n`])),
 } }, async (s) => {

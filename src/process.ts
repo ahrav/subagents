@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { JsonlReader } from "./jsonl.ts";
 import { type KillTarget, finish, procTable, terminate } from "./proctree.ts";
 
@@ -24,12 +24,32 @@ export interface PiProcessOptions {
   onExit(exit: Exit): void;
 }
 
-/** Runs the same pi as this process: its entry script where there is one, `pi` from PATH otherwise. */
+/** Whether `script` belongs to a package that has a command `pi`. The script of another program that runs pi inside does not. */
+function isPi(script: string): boolean {
+  try {
+    let dir = dirname(realpathSync(script));
+    while (!existsSync(join(dir, "package.json")) && dir !== dirname(dir)) dir = dirname(dir);
+    return Boolean((JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { bin?: { pi?: string } }).bin?.pi);
+  } catch {
+    return false;
+  }
+}
+
+/** Runs the same pi as this process: its entry script where that is pi's, `pi` from PATH otherwise. */
 export function piCommand(args: string[]): { command: string; args: string[] } {
   const script = process.argv[1];
-  if (script && !script.startsWith("/$bunfs/") && existsSync(script)) return { command: process.execPath, args: [script, ...args] };
+  if (script && !script.startsWith("/$bunfs/") && isPi(script)) return { command: process.execPath, args: [script, ...args] };
   if (!/^(node|bun)(\.exe)?$/.test(basename(process.execPath).toLowerCase())) return { command: process.execPath, args };
   return { command: "pi", args };
+}
+
+/** What this process was told about extensions on its command line, with each file by its whole path. */
+export function extensionFlags(argv: readonly string[] = process.argv.slice(2)): { files: string[]; alone: boolean } {
+  const files = argv.flatMap((word, i) => {
+    const file = argv[i + 1];
+    return (word === "-e" || word === "--extension") && file !== undefined ? [existsSync(file) ? resolve(file) : file] : [];
+  });
+  return { files, alone: argv.includes("--no-extensions") || argv.includes("-ne") };
 }
 
 /** One `pi --mode rpc` process in a process group of its own. It leaves when its stdin closes, so it ends with this process. */
@@ -41,7 +61,6 @@ export class PiProcess {
   private sequence = 0;
   private stderr = "";
   private closed = false;
-  private exitTick: number | undefined;
 
   constructor(options: PiProcessOptions) {
     this.options = options;
@@ -64,7 +83,6 @@ export class PiProcess {
       if (this.child.pid === undefined) this.close(null, null);
     });
     this.child.once("exit", (code, signal) => {
-      this.exitTick = procTable?.now();
       // A process the child left behind can hold the output pipes open, so `close` gets a bounded wait.
       setTimeout(() => this.close(code, signal), 500).unref();
     });
@@ -112,11 +130,7 @@ export class PiProcess {
     const target: KillTarget = {
       pid: child.pid,
       holdsPid: () => child.exitCode === null && child.signalCode === null,
-      get exitTick() {
-        return exitTick();
-      },
     };
-    const exitTick = (): number | undefined => this.exitTick;
     const send = (pid: number, signal: "SIGTERM" | "SIGKILL"): void => {
       try {
         process.kill(pid, signal);

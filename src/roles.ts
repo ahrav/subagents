@@ -23,6 +23,8 @@ export interface Role {
   delegates: boolean;
   prompt: string;
   file: string;
+  /** True where the file lists extensions, which has no effect here. */
+  lists: boolean;
 }
 
 /** Keys by which role files of other packages bound a role, each with the way to do that here. A role never runs without its bound. */
@@ -41,7 +43,7 @@ const BOUNDS: ReadonlyArray<readonly [key: string, way: string]> = [
 /** An empty value, `none`, `false` and 0 set no bound. `extensions` is a bound where it turns every extension off. */
 function binds(key: string, value: unknown): boolean {
   const word = String(value ?? "").trim();
-  return key === "extensions" ? ["none", "false"].includes(word) : !["", "none", "false", "0"].includes(word);
+  return key === "extensions" ? ["none", "false"].includes(word) || (Array.isArray(value) && !value.length) : !["", "none", "false", "0"].includes(word);
 }
 
 /** Thrown for a role that must not run. Its name is then taken from the roles of the earlier places too. */
@@ -61,10 +63,10 @@ const list = (value: unknown): string[] => (Array.isArray(value) ? value.map(Str
 export function parseRole(text: string, file: string): Role {
   const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(text);
   const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : path.basename(file, ".md");
-  if (typeof frontmatter.description !== "string" || !frontmatter.description) throw new Error(`${file}: a role needs a description`);
   if (frontmatter.enabled === false || frontmatter.enabled === "false") throw new Refused(name, `${file}: the role "${name}" is turned off by enabled: false.`);
   const bound = BOUNDS.find(([key]) => binds(key, frontmatter[key]));
   if (bound) throw new Refused(name, `${file}: the role "${name}" does not run, since ${bound[0]} has no effect here. ${bound[1]}`);
+  if (typeof frontmatter.description !== "string" || !frontmatter.description) throw new Error(`${file}: a role needs a description`);
   const role: Role = {
     name,
     description: frontmatter.description.replace(/\s+/g, " ").trim(),
@@ -75,6 +77,7 @@ export function parseRole(text: string, file: string): Role {
     delegates: frontmatter.delegates !== false,
     prompt: body.trim(),
     file,
+    lists: !["", "true", "all"].includes(String(frontmatter.extensions ?? "")),
   };
   const thinking = frontmatter.thinking;
   if (typeof thinking === "string" && thinking && thinking !== "inherit") {

@@ -10,7 +10,7 @@ await run("a pair runs one brief on two families and both answers arrive togethe
   await until(() => s.notices().length === 1, "the results");
   await sleep(500);
   assert.equal(s.notices().length, 1);
-  assert.match(s.notices()[0], /name="check-(anthropic|openai)"[^]*name="check-(anthropic|openai)"/);
+  for (const family of ["anthropic", "openai"]) assert.match(s.notices()[0], new RegExp(`name="check-${family}" state="done"[^\n]*>\nview\n</subagent>`));
   assert.deepEqual(s.requests(1).map((r) => r.model.split("-")[0]).sort(), ["claude", "gpt"]);
 });
 

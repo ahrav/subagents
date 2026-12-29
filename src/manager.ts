@@ -9,6 +9,7 @@ import { type Config, loadConfig } from "./config.ts";
 import { JsonlReader } from "./jsonl.ts";
 import { type Outcome, Pass, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
+import { extensionFlags } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
 import { DEPTH_ENV, ENDED_EVENT, type Ended, ROLES_EVENT, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
@@ -53,6 +54,8 @@ export interface Child extends Saved {
   ran?: { model: string; effort: string };
   /** True once the result has gone to the inbox or to a caller. */
   told?: boolean;
+  /** What extensions of the child's session threw in the last pass, in one line. */
+  faults?: string | undefined;
   /** The answer of the last pass, while this process remembers it. */
   text?: string;
   /** The brief of a queued child, or messages that arrived before its next pass. */
@@ -301,6 +304,7 @@ export class Manager {
     const notes = [...new Set(choices.flatMap((c) => c.notes))];
     const { missing } = planTools(role, pi);
     if (missing.length) notes.push(`This session lacks ${missing.join(", ")}, so it runs without.`);
+    if (role.lists) notes.push(`The role's list of extensions has no effect here. What a subagent loads stands under extensions in subagents.json.`);
     const parentFile = ctx.sessionManager.getSessionFile();
     const dir = parentFile ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : path.join(os.tmpdir(), `subagents-${process.pid}`);
     const children = choices.map(({ model, effort }, i): Child => {
@@ -338,9 +342,11 @@ export class Manager {
     this.role(child.role);
     this.refuseStopped(message);
     const { ctx } = this.live();
+    const { usable, near } = this.models(ctx);
+    if (![...usable, ...(ctx.model ? [ctx.model as AnyModel] : [])].some((m) => refOf(m) === child.model)) throw new Error(`Nothing was sent. ${child.name} ran on ${child.model}, and this session can no longer use that model. Start a new subagent.`);
     const { text = "", effort } = asked.model ? parseModelRequest(asked.model) : {};
     const other = [
-      ...(text && refOf(findModel(this.usable(ctx), text, ctx.model?.provider)) !== child.model ? [`on ${child.model}`] : []),
+      ...(text && refOf(findModel(usable, text, ctx.model?.provider, near)) !== child.model ? [`on ${child.model}`] : []),
       ...(asked.cwd && path.resolve(ctx.cwd, asked.cwd) !== child.cwd ? [`in ${child.cwd}`] : []),
       ...(asked.pair ? ["alone"] : []),
     ];
@@ -439,6 +445,7 @@ export class Manager {
       // Behind a provider's stop a message would ask for the stopped request again.
       lines.push(child.stop === undefined ? `${end} A message to it continues its session.` : end);
     }
+    if (child.faults) lines.push(child.faults);
     const text = active(child) ? "" : (child.text ?? this.lastText(child));
     const file = this.file(child);
     if (text) lines.push(child.state === "done" ? "" : "Its last words:", shorten(text, chars, `whole answer at the end of ${file ?? "its session"}`));
@@ -483,7 +490,7 @@ export class Manager {
    */
   private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext, avoid: ReadonlySet<string>, must = avoid.size > 0): Choice {
     const notes: string[] = [];
-    const usable = this.usable(ctx);
+    const { usable, near } = this.models(ctx);
     const own = this.config.roles[role.name];
     const provider = ctx.model?.provider;
     const outside = avoid.size === 0 && role.family === "other" && ctx.model ? new Set([familyOf(ctx.model)]) : avoid;
@@ -491,23 +498,22 @@ export class Manager {
     let suffix: Effort | undefined;
     if (request.model) {
       const asked = parseModelRequest(request.model);
-      model = findModel(usable, asked.text, provider);
+      model = findModel(usable, asked.text, provider, near);
       suffix = asked.effort;
       if (avoid.has(familyOf(model))) notes.push(`It runs on the author's own family, ${familyOf(model)}, as asked.`);
     } else {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
-      const found = firstModel(usable, names, provider, outside);
+      const found = firstModel(usable, names, provider, outside, near);
       if (found) ({ model, effort: suffix } = found);
       else if (outside.size) {
-        // Nothing names this model, so it comes from the user's own list, or without one from the provider that the session runs on.
-        model = usable.find((m) => !outside.has(familyOf(m)) && (ctx.scopedModels.length > 0 || m.provider === provider));
+        model = usable.find((m) => !outside.has(familyOf(m)) && (!near || m.provider === provider));
         if (model && names.length) notes.push(`None of the role's models is usable here, so it runs on ${refOf(model)}, for another model family.`);
       }
-      if (!model && must) throw new Error(`No model outside the family ${[...avoid].join(", ")} is usable here.`);
+      if (!model && must) throw new Error(`No model outside the family ${[...avoid].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`);
       if (!model) {
         model = ctx.model as AnyModel | undefined;
         if (!model) throw new Error("No model is selected.");
-        if (names.length) notes.push(`None of the role's models is usable here, so it runs on this session's model.`);
+        if (names.length) notes.push(near ? `None of the role's models is there at ${model.provider}, so it runs on this session's model. For another provider, name it as provider/model or list its models in enabledModels.` : `None of the role's models is usable here, so it runs on this session's model.`);
       }
     }
     if (request.thinking && !isEffort(request.thinking)) throw new Error(`thinking "${request.thinking}" is not a level.`);
@@ -518,9 +524,13 @@ export class Manager {
     return { model, effort: level, notes };
   }
 
-  /** The user's own list of models, or without one each model with a login. */
-  private usable(ctx: ExtensionContext): AnyModel[] {
-    return ctx.scopedModels.length ? ctx.scopedModels.map((s) => s.model as AnyModel) : (ctx.modelRegistry.getAvailable() as AnyModel[]);
+  /**
+   * The user's own list of models, or without one each model with a login. A login alone does not choose a provider for a brief: `near` is then true, and a
+   * choice that names no provider keeps to the one that the session runs on.
+   */
+  private models(ctx: ExtensionContext): { usable: AnyModel[]; near: boolean } {
+    const near = ctx.scopedModels.length === 0;
+    return { near, usable: near ? (ctx.modelRegistry.getAvailable() as AnyModel[]) : ctx.scopedModels.map((s) => s.model as AnyModel) };
   }
 
   private freeName(role: string): string {
@@ -581,9 +591,11 @@ export class Manager {
     const role = this.role(child.role);
     const plan = planTools(role, pi);
     const args = ["--mode", "rpc", "--session-dir", child.dir, "--session-id", child.id, "--name", child.label || child.name, "--model", child.model, "--thinking", child.effort];
-    const extensions = this.config.extensions === "all" ? [SELF] : [...new Set([SELF, ...this.config.extensions, ...plan.extensions])];
-    if (this.config.extensions !== "all") args.push("--no-extensions");
-    for (const file of extensions) args.push("-e", file);
+    // Without a list in the settings a child loads what this session loads: what it was given on its command line, and what pi finds unless it was told not to look.
+    const given = extensionFlags();
+    const listed = this.config.extensions === "all" ? given.files : [...this.config.extensions, ...plan.extensions];
+    if (this.config.extensions !== "all" || given.alone) args.push("--no-extensions");
+    for (const file of new Map([SELF, ...listed].map((f) => [fs.existsSync(f) ? fs.realpathSync(f) : f, f])).values()) args.push("-e", file);
     if (plan.tools) args.push(...(plan.tools.length ? ["--tools", plan.tools.join(",")] : ["--no-tools"]));
     if (!role.delegates) args.push("--exclude-tools", AGENT_TOOLS.join(","));
     if (role.skills !== "all") args.push("--no-skills");
@@ -608,6 +620,7 @@ export class Manager {
       if (outcome.stop === undefined) delete child.stop;
       else child.stop = outcome.stop;
       child.ran = ran;
+      child.faults = pass.faults;
       child.spent.turns += pass.spent.turns;
       addUsage(child.spent.usage, pass.spent.usage);
       const { model } = ran;

@@ -74,7 +74,7 @@ export class Session {
       for (const line of lines) if (line.startsWith("{")) this.records.push(JSON.parse(line));
     });
     this.child.stderr.on("data", (chunk) => (this.stderr += chunk));
-    this.exited = new Promise((resolve) => this.child.once("exit", (code, signal) => resolve({ code, signal })));
+    this.exited = new Promise((resolve) => this.child.once("close", (code, signal) => resolve({ code, signal })));
   }
 
   send(command) {
@@ -138,31 +138,35 @@ export class Session {
 
   /** Ends pi as a crash does. */
   async kill() {
-    this.child.kill("SIGKILL");
-    this.killed = true;
+    this.expected = { code: null, signal: "SIGKILL" };
+    assert.ok(this.child.kill("SIGKILL"), "pi was there to be killed");
     await this.exited;
   }
 
-  /** Quits pi. A quit that hangs, or ends with anything but 0, is an error, unless the test killed pi itself. */
+  /** Quits pi. It throws where the quit hangs or ends with anything but 0, or the end that `kill` made, and where an extension threw in this session or a child. */
   async stop({ keep = false } = {}) {
     this.child.stdin.end();
     const end = await Promise.race([this.exited, sleep(8000)]);
-    if (!end) await this.kill();
+    if (!end) this.child.kill("SIGKILL");
+    await this.exited;
     if (!keep) fs.rmSync(this.dir, { recursive: true, force: true });
-    if (!end) throw new Error(`pi did not quit within 8 seconds\n${this.stderr.slice(-1000)}`);
-    if (!this.killed) assert.deepEqual(end, { code: 0, signal: null }, `the quit of pi\n${this.stderr.slice(-1000)}`);
+    assert.deepEqual(end, this.expected ?? { code: 0, signal: null }, `the quit of pi within 8 seconds\n${this.stderr.slice(-1000)}`);
+    const threw = this.records.filter((r) => r.type === "extension_error").map((r) => r.error);
+    if (!this.faulty) assert.deepEqual([...threw, ...this.notices(), ...this.results("Agent").map((r) => r.text)].filter((t) => threw.includes(t) || t.includes("An extension of its session failed")), [], "an extension threw");
   }
 }
 
-/** One test in a session of its own. It fails where a scripted call has no result, an extension throws, or pi does not quit cleanly. */
+/** One test in a session of its own. It fails where a scripted call has no result, the last turn breaks off, an extension throws, or pi does not quit cleanly. */
 export function run(name, options, body) {
   return test(name, { timeout: 90_000 }, async () => {
     const s = Session.start(options);
     try {
       await body(s);
       await s.idle();
-      for (const [tool, count] of Object.entries(s.asked)) assert.equal(s.results(tool).length, count, `results of ${tool}`);
-      assert.deepEqual(s.records.filter((r) => r.type === "extension_error"), []);
+      for (const [tool, count] of Object.entries(s.asked)) assert.equal(new Set(s.records.filter((r) => r.type === "tool_execution_end" && r.toolName === tool).map((r) => r.toolCallId)).size, count, `results of ${tool}`);
+      assert.ok(s.requests(0).length, "the log of requests holds this session's");
+      const last = s.records.findLast((r) => r.type === "message_end" && r.message.role === "assistant");
+      if (s.due) assert.equal(last?.message.stopReason, "stop", "the end of the last turn");
     } catch (error) {
       error.message += `\nresults: ${JSON.stringify(s.results("Agent")).slice(0, 2000)}\nnotices: ${JSON.stringify(s.notices()).slice(0, 2500)}\nstderr: ${s.stderr.slice(-1500)}\nlast: ${JSON.stringify(s.records.slice(-4)).slice(0, 2000)}`;
       await s.stop().catch((quit) => (error.message += `\n${quit.message}`));

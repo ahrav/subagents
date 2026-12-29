@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, call, run, script, sleep, until } from "./support/session.mjs";
+import { Session, agent, alive, call, run, script, sleep, until } from "./support/session.mjs";
 
 await run("a wait wakes the session once with the output", {}, async (s) => {
   await s.prompt(call("wait_for", { command: "sleep 1; echo built", label: "the build" }), { text: "waiting" });
@@ -15,24 +15,30 @@ await run("a wait wakes the session once with the output", {}, async (s) => {
 });
 
 await run("a repeated check wakes at its first success, a watch at its first change, a limit when time is up", {}, async (s) => {
-  const flag = path.join(s.dir, "flag");
   const wait = (args) => ({ name: "wait_for", arguments: args });
-  await s.prompt({ tools: [wait({ command: `cat ${flag}`, label: "check", every: 5 }), wait({ command: `ls ${s.dir} | wc -l`, label: "watch", every: 5, until: "change" }), wait({ command: "sleep 60", label: "limit", minutes: 0.02 })] }, { text: "waiting" });
+  const from = Date.now();
+  await s.prompt({ tools: [wait({ command: "cat flag", label: "check", every: 5 }), wait({ command: "ls | wc -l", label: "watch", every: 5, until: "change" }), wait({ command: "sleep 60", label: "limit", minutes: 0.02 })] }, { text: "waiting" });
   await until(() => s.notices().some((n) => n.includes('label="limit"')), "the limit");
+  assert.ok(Date.now() - from >= 1200);
   assert.equal(s.notices().length, 1);
   assert.match(s.notices()[0], /time limit of 0\.02/);
-  fs.writeFileSync(flag, "ready");
+  fs.writeFileSync(path.join(s.cwd, "flag"), "ready");
   await until(() => s.notices().join("").match(/<wait /g)?.length === 3, "both others");
   assert.match(s.notices().join("\n"), /label="check"[^]*?succeeded at run 2:[^]*?ready/);
   assert.match(s.notices().join("\n"), /label="watch"[^]*?changed at run 2/);
 });
 
 await run("a wait passes the guards of bash and can be cancelled", { extensions: { "guard.ts": `export default (pi) => pi.on("tool_call", (e) => e.toolName === "bash" && e.input.command.includes("forbidden") ? { block: true, reason: "guard says no" } : undefined);` } }, async (s) => {
-  await s.prompt({ tools: [{ name: "wait_for", arguments: { command: "echo forbidden" } }, { name: "wait_for", arguments: { command: "sleep 30" } }] }, call("wait_for", { cancel: "wait-2" }), { text: "ok" });
+  const pid = path.join(s.cwd, "pid");
+  await s.prompt({ tools: [{ name: "wait_for", arguments: { command: "echo forbidden" } }, { name: "wait_for", arguments: { command: "echo $$ > pid; exec sleep 30" } }] }, { text: "ok" });
+  await until(() => fs.existsSync(pid) && fs.readFileSync(pid, "utf8").trim(), "the command");
+  await s.prompt(call("wait_for", { cancel: "wait-2" }), call("wait_for", { command: "true", every: 2_592_000 }), { text: "ok" });
   await until(() => s.notices().length === 1, "the refusal");
   assert.match(s.notices()[0], /failed:[^]*guard says no/);
-  await until(() => s.results("wait_for").length === 3, "the cancellation");
+  await until(() => s.results("wait_for").length === 4, "the cancellation");
   assert.match(s.results("wait_for")[2].text, /wait-2 is cancelled/);
+  await until(() => !alive(Number(fs.readFileSync(pid, "utf8"))), "the end of the command", 7000);
+  assert.match(s.results("wait_for")[3].text, /24 days at most/);
 });
 
 await run("a child that waits is not finished until it has been woken", {}, async (s) => {
@@ -49,9 +55,10 @@ await run("a child may start a child; its result and cost come up; a third level
   assert.match(s.notices()[0], /all in/);
   assert.match(s.requests(1).at(-1).last, /state="done"[^]*from below/);
   assert.deepEqual(s.requests(2)[0].tools, ["bash"]);
-  const { data } = await s.rpc({ type: "get_session_stats" });
   await s.settled(2);
-  assert.ok(data.cost >= 0.06 - 1e-9, `two parent calls, three child calls, one grandchild call: ${data.cost}`);
+  const { data } = await s.rpc({ type: "get_session_stats" });
+  assert.deepEqual([0, 1, 2].map((depth) => s.requests(depth).length), [3, 3, 1]);
+  assert.ok(Math.abs(data.cost - 0.07) < 1e-9, `each of seven requests once: ${data.cost}`);
 });
 
 const fixed = "---\ndescription: fixed\nmodel: gpt-one\nthinking: low\ntools: bash\n---\nWork.";
@@ -78,14 +85,15 @@ await run("general-purpose runs on the session's model and level; a role stands 
 });
 
 await run("the call's model and level win over the role's; a bad model fails the launch", { roles: { fixed } }, async (s) => {
-  const launch = (more) => ({ name: "Agent", arguments: { description: "x", prompt: script({ text: "k" }), subagent_type: "fixed", ...more } });
-  await s.prompt({ tools: [launch({}), launch({ model: "claude-two:high" }), launch({ model: "claude-two", thinking: "max" }), launch({ model: "claude" }), launch({ model: "gemini" })] }, { text: "ok" });
-  await until(() => s.notices().join("").match(/<subagent /g)?.length === 3, "three results");
-  const told = s.results("Agent").map((r) => r.text);
-  assert.ok(told.some((t) => /gpt-one, low/.test(t)) && told.some((t) => /claude-two, high/.test(t)));
-  assert.ok(told.some((t) => /claude-two, xhigh[^]*has no level max; it runs at xhigh/.test(t)), told.join("\n"));
-  assert.equal(s.results("Agent").filter((r) => r.isError).length, 2);
-  assert.deepEqual(s.requests(1).map((r) => `${r.model} ${r.effort}`).sort(), ["claude-two high", "claude-two xhigh", "gpt-one low"]);
+  const launch = (more) => agent(script({ text: "k" }), { subagent_type: "fixed", run_in_background: false, ...more });
+  await s.prompt(launch({}), launch({ model: "claude-two:high" }), launch({ model: "claude-two", thinking: "max" }), launch({ model: "claude" }), launch({ model: "gemini" }), { text: "ok" });
+  await s.settled(1);
+  const [plain, high, max, several, none] = s.results("Agent");
+  assert.match(plain.text, /state="done" role="fixed" model="scripted\/gpt-one" effort="low"/);
+  assert.match(high.text, /state="done" role="fixed" model="scripted\/claude-two" effort="high"/);
+  assert.match(max.text, /has no level max; it runs at xhigh[^]*state="done" role="fixed" model="scripted\/claude-two" effort="xhigh"/);
+  assert.ok(several.isError && none.isError);
+  assert.deepEqual(s.requests(1).map((r) => `${r.model} ${r.effort}`), ["gpt-one low", "claude-two high", "claude-two xhigh"]);
 });
 
 await run("a check runs outside the author's family", {}, async (s) => {
@@ -96,19 +104,60 @@ await run("a check runs outside the author's family", {}, async (s) => {
     { text: "ok" },
   );
   await s.settled(1);
+  for (const { text } of s.results("Agent")) assert.match(text, /state="done"/);
   assert.deepEqual(s.requests(1).map((r) => r.model), ["gpt-one", "claude-one", "gpt-one"]);
 });
 
-await run("without a list of models, a second family that nobody names is one of the session's own provider", {
+await run("without a list of models, a choice that names no provider keeps to the session's", {
   settings: { enabledModels: undefined },
-  extensions: { "a-elsewhere.ts": `export default (pi) => pi.registerProvider("elsewhere", { name: "elsewhere", apiKey: "x", baseUrl: "http://127.0.0.1:9", api: "openai-completions", models: [{ id: "gemini-x", name: "gemini-x", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 9000, maxTokens: 900 }] });` },
+  extensions: { "a-elsewhere.ts": `export default (pi) => pi.registerProvider("elsewhere", { name: "elsewhere", apiKey: "x", baseUrl: "http://127.0.0.1:9", api: "openai-completions", models: ["gemini-x", "claude-opus-5-6"].map((id) => ({ id, name: id, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 9000, maxTokens: 900 })) });` },
 }, async (s) => {
   const { models } = (await s.rpc({ type: "get_available_models" })).data;
-  assert.ok(models.some((m) => m.provider === "elsewhere"));
-  await s.prompt(agent(script({ text: "seen" }), { subagent_type: "reviewer", run_in_background: false }), { text: "ok" });
+  assert.equal(models.filter((m) => m.provider === "elsewhere").length, 2);
+  const ask = (more) => agent(script({ text: "seen" }), { run_in_background: false, ...more });
+  await s.prompt(ask({}), ask({ subagent_type: "reviewer" }), ask({ model: "claude-opus-5-6" }), { text: "ok" });
   await s.settled(1);
-  assert.match(s.results("Agent")[0].text, /None of the role's models is usable here, so it runs on scripted\/gpt-one[^]*state="done" role="reviewer" model="scripted\/gpt-one"/);
+  const [worker, reviewer, named] = s.results("Agent").map((r) => r.text);
+  assert.match(worker, /None of the role's models is there at scripted, so it runs on this session's model\.[^]*state="done" role="worker" model="scripted\/claude-one"/);
+  assert.match(reviewer, /None of the role's models is usable here, so it runs on scripted\/gpt-one[^]*state="done" role="reviewer" model="scripted\/gpt-one"/);
+  assert.match(named, /"claude-opus-5-6" is unavailable here\. Available: [^]*elsewhere\/claude-opus-5-6/);
 });
+
+await test("a child whose model has left the user's list does not go on", { timeout: 60_000 }, async (t) => {
+  let s = Session.start();
+  t.after(() => s.child.kill("SIGKILL"));
+  await s.prompt(agent(script({ text: "first" }), { name: "kid", model: "gpt-one", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  await s.stop({ keep: true });
+  s = Session.start({ dir: s.dir, args: ["--continue"], settings: { enabledModels: ["scripted/claude-one"] } });
+  await s.prompt(call("Agent", { description: "x", resume: "kid", prompt: "go on" }), call("steer_subagent", { agent_id: "kid", message: "go on" }), { text: "ok" });
+  await s.settled(1);
+  for (const tool of ["Agent", "steer_subagent"]) assert.match(s.results(tool)[0].text, /Nothing was sent\. kid ran on scripted\/gpt-one, and this session can no longer use that model\./);
+  assert.equal(s.requests(1).length, 1);
+  await s.stop();
+});
+
+await run("a result names an extension that failed in the child, and a role's list of extensions has no effect", {
+  roles: { lists: "---\ndescription: d\nextensions: a.ts, b.ts\n---\nGo." },
+  extensions: { "bad.ts": `export default (pi) => pi.on("agent_start", () => { if (process.env.PI_SUBAGENTS_DEPTH) throw new Error("made"); });` },
+}, async (s) => {
+  s.faulty = true;
+  await s.prompt(agent(script({ text: "ran" }), { subagent_type: "lists", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /^The role's list of extensions has no effect here\.[^]*state="done"[^]*An extension of its session failed once: bad\.ts, agent_start: made/);
+});
+
+const mark = (name) => `import * as fs from "node:fs"; export default () => { if (process.env.PI_SUBAGENTS_DEPTH) fs.appendFileSync(process.env.SCRIPT_LOG + ".loaded", ${JSON.stringify(`${name} `)}); };`;
+
+for (const [what, flags, loaded] of [["a child loads what the session's command line names", [], "found named "], ["and nothing else where the session was told not to look", ["--no-extensions", "-e", "../agent/extensions/scripted.ts"], "named "]]) {
+  await run(what, { files: { "named.ts": mark("named") }, extensions: { "found.ts": mark("found") }, args: [...flags, "-e", "named.ts"] }, async (s) => {
+    fs.mkdirSync(path.join(s.cwd, "below"), { recursive: true });
+    await s.prompt(agent(script({ text: "ran" }), { cwd: "below", run_in_background: false }), { text: "ok" });
+    await s.settled(1);
+    assert.match(s.results("Agent")[0].text, /state="done"/);
+    assert.equal(fs.readFileSync(`${s.log}.loaded`, "utf8").trim().split(" ").sort().join(" ") + " ", loaded);
+  });
+}
 
 await run("a child goes on as it was started: another model, folder or a pair is refused, and the rest is named", {}, async (s) => {
   const go = (more) => call("Agent", { description: "x", resume: "kid", prompt: script({ text: "went on" }), run_in_background: false, ...more });
@@ -137,6 +186,7 @@ await run("a child loads only the listed extensions and those its tools need", {
 }, async (s) => {
   await s.prompt(agent(script({ text: "k" }), { subagent_type: "user" }), { text: "ok" });
   await until(() => s.notices().length === 1, "the result");
+  assert.match(s.notices()[0], /state="done"/);
   assert.deepEqual(s.requests(1)[0].tools, ["extra"]);
   assert.match(s.results("Agent")[0].text, /lacks missing/);
   assert.ok(!fs.existsSync(`${s.log}.other`));

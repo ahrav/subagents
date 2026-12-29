@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { DEFAULTS, parseConfig } from "../src/config.ts";
+import { DEFAULTS, loadConfig, parseConfig } from "../src/config.ts";
 import { judge, wantsLine } from "../src/pass.ts";
 import { shareOf } from "../src/inbox.ts";
 import { shorten } from "../src/manager.ts";
@@ -15,6 +15,14 @@ test("a wrong or unknown setting keeps the default and is named", () => {
   assert.deepEqual(config, { ...DEFAULTS, extensions: ["a"], stallMinutes: 3 });
   assert.deepEqual(problems, ['f: "maxConcurrent" must be a whole number from 1', 'f: unknown key "timeout"']);
   assert.equal(parseConfig("{", "f").problems.length, 1);
+});
+
+test("settings that are there and cannot be read are named; without a file nothing is", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-config-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  assert.deepEqual(loadConfig(dir), { config: DEFAULTS, problems: [] });
+  fs.mkdirSync(path.join(dir, "subagents.json"));
+  assert.match(loadConfig(dir).problems.join(), /subagents\.json cannot be read, so the defaults hold: EISDIR/);
 });
 
 test("a role file keeps its models, level, tools and prompt", () => {
@@ -49,11 +57,11 @@ test("tools bring the extension that provides them; unknown ones are named", () 
   assert.deepEqual([plan.tools, plan.extensions, plan.missing, plan.skills], [["read", "web", "wait_for"], ["/web.ts"], ["gone", "skill t"], ["/s/SKILL.md"]]);
 });
 
-test("an MCP tool brings the adapter, and only that tool is registered", () => {
+test("an MCP tool brings the adapter, and the child is told to register that tool alone", () => {
   const plan = planTools(role(["mcp:my-srv/Look", "mcp:other"]), host({ mcp: "/adapter.ts" }));
   assert.deepEqual(plan.extensions, ["/adapter.ts"]);
   assert.equal(plan.env.MCP_DIRECT_TOOLS, "my-srv/Look,other");
-  assert.ok(plan.tools.every((t) => t.endsWith("Look") || /other/.test(t)));
+  assert.deepEqual(plan.tools, ["my-srv_Look", "my_srv_Look", "mcp__my_srv__Look", "other_*", "other_*", "mcp__other__*"]);
   assert.deepEqual(planTools(role(["mcp:my-srv"]), host({})).missing, ["mcp:my-srv"]);
 });
 

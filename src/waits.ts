@@ -21,6 +21,8 @@ interface Wait {
 
 const OUTPUT_CHARS = 4_000;
 const LEAST_EVERY_S = 5;
+/** Node runs a longer timer at once. */
+const LONGEST_MS = 2 ** 31 - 1;
 
 const pause = (ms: number, signal: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
@@ -49,6 +51,7 @@ export class Waits {
   }
 
   start(request: WaitRequest, ctx: ExtensionToolContext): string {
+    if (Math.max((request.every ?? 0) * 1000, (request.minutes ?? 0) * 60_000) > LONGEST_MS) throw new Error("every and minutes reach 24 days at most.");
     const wait: Wait = { id: `wait-${++this.sequence}`, request, startedAt: Date.now(), runs: 0, last: "", stop: new AbortController() };
     this.waits.set(wait.id, wait);
     void this.run(wait, ctx).then((news) => {
