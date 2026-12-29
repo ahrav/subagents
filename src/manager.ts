@@ -241,10 +241,11 @@ export class Manager {
 
   /**
    * Reads the children this session's branch knows about, beside those that this process holds. One that was at work when its parent went ended with it, and
-   * nobody has told the session. `reloaded`: another version of this package held it until now, and the session still waits for it. Otherwise the word goes
-   * out with the user's next message.
+   * nobody has told the session. Behind a reload another version of this package held it until now, and the session still waits for it. Otherwise the word goes
+   * out with the user's next message. Behind a fork in this process, other extensions heard of the end as the former session went.
    */
-  restore(ctx: ExtensionContext, reloaded = false): void {
+  restore(ctx: ExtensionContext, reason?: string): void {
+    const reloaded = reason === "reload";
     // What this process holds of a child is newer than each record of it.
     const held = new Set(this.children.keys());
     const last = new Map<string, Saved>();
@@ -259,7 +260,7 @@ export class Manager {
       const stop = this.stopOf(child);
       if (stop !== undefined) child.stop = stop;
       const file = this.file(child);
-      this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt);
+      this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt, reason !== "fork");
       // Its last words are in its session file.
       delete child.text;
     }
@@ -289,7 +290,11 @@ export class Manager {
 
   /** What a record says of a provider's stop. A process that was killed wrote no end of its children, so the session file of such a child tells it. A file that does not read counts as a stop. */
   private stopOf(child: Saved): string | undefined {
-    if (child.stop !== undefined || !active(child)) return child.stop;
+    return child.stop !== undefined || !active(child) ? child.stop : this.stopIn(child);
+  }
+
+  /** What a child's session file says of a provider's stop. All branches of a session and its forks share that file, so it can hold a stop that a record from another branch does not name. */
+  private stopIn(child: Saved): string | undefined {
     const file = this.file(child);
     const answer = (head: string): boolean => head.startsWith('{"type":"message"') && head.includes('"role":"assistant"');
     let stop: string | undefined;
@@ -403,7 +408,8 @@ export class Manager {
   resume(child: Child, message: string, against?: Child, asked: Partial<LaunchRequest> = {}): string[] {
     this.ready();
     // Its session holds the stopped turn, so any message sends that again. An extension that guards stops takes such a message, but a child that finds no extensions can lack it.
-    if (child.stop !== undefined && (GIVEN?.alone || this.config.extensions !== "all")) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${child.stop}), and a message would send it again. Report the stop.`);
+    const stop = GIVEN?.alone || this.config.extensions !== "all" ? (child.stop ?? this.stopIn(child)) : undefined;
+    if (stop !== undefined) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${stop}), and a message would send it again. Report the stop.`);
     if (!this.file(child)) throw new Error(`Nothing was sent. ${child.name} ended ahead of its first answer, so it has no session to go on in. Start a new subagent with the whole brief.`);
     if (against && against.state !== "done") throw new Error(`Nothing was sent. ${against.name} has no whole answer to hand on: it is ${against.state}.`);
     this.role(child.role);
@@ -647,7 +653,10 @@ export class Manager {
     if (!there) return `${child.name} has no model.`;
     const ref = `${there.provider}/${there.id}`;
     try {
-      if (this.modelOf(child, ref).baseUrl === there.baseUrl) return undefined;
+      // Behind a stop or a throttle a guard in the child goes on to a model of its own order, which the user's list can lack. The child's requests go there
+      // already. So a message may too, at the provider of the model that the child was started on and while the session may use that one.
+      const moved = ref !== child.model && refOf(this.modelOf(child)).startsWith(`${there.provider}/`) ? this.live().ctx.modelRegistry.find(there.provider, there.id) : undefined;
+      if (((moved as AnyModel | undefined) ?? this.modelOf(child, ref)).baseUrl === there.baseUrl) return undefined;
     } catch {
       return `${child.name} runs on ${ref}, and this session cannot use that model now.`;
     }
@@ -768,7 +777,7 @@ export class Manager {
     return path.join(child.dir, `${child.id}.role.md`);
   }
 
-  private end(child: Child, outcome: Outcome, at = Date.now()): void {
+  private end(child: Child, outcome: Outcome, at = Date.now(), news = true): void {
     const { pass } = child;
     fs.rmSync(this.roleFile(child), { force: true });
     delete child.pass;
@@ -810,7 +819,7 @@ export class Manager {
       cost: pass?.spent.usage.cost.total ?? 0,
       ...(sessionFile === undefined ? {} : { sessionFile }),
     };
-    this.write((pi) => pi.events.emit(ENDED_EVENT, ended));
+    if (news) this.write((pi) => pi.events.emit(ENDED_EVENT, ended));
     this.deliver(child);
     child.resolveEnded?.();
     this.pump();

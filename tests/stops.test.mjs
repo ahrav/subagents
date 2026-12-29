@@ -301,6 +301,28 @@ await test("a stop stays known where another branch or a fork goes on from a poi
   await s.stop();
 });
 
+await test("a session that was told to load no extensions reads a stop that its own branch does not name", { timeout: 60_000 }, async (t) => {
+  let s = Session.start({ extensions: { "back.ts": `export default (pi) => pi.registerCommand("back", { description: "b", handler: async (id, ctx) => void (await ctx.navigateTree(id)) });` } });
+  t.after(() => s.child.kill("SIGKILL"));
+  await s.prompt(agent(script({ text: "answered" }), { name: "kid", ...now }), { text: "ok" });
+  await s.settled(1);
+  await s.prompt(call("Agent", { description: "x", resume: "kid", prompt: script({ error: STOP }), ...now }), { text: "ok" });
+  await s.settled(2);
+  s.lost = ["kid 2"];
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  await s.rpc({ type: "prompt", message: `/back ${messages[1].entryId}` });
+  await s.prompt({ text: "another branch" });
+  await s.settled(3);
+  await s.stop({ keep: true });
+  s = Session.start({ dir: s.dir, args: ["--continue", "--no-extensions", "-e", "../agent/extensions/scripted.ts"] });
+  await s.prompt(call("steer_subagent", { agent_id: "kid", message: "Please go on." }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("steer_subagent")[0].text, /^Nothing was sent\. The provider stopped the last request of kid \(Provider stopped with: content_filtered\)/);
+  s.fails(1, /^Nothing was sent/);
+  assert.equal(s.requests(1).length, 2);
+  await s.stop();
+});
+
 for (const [what, more] of [["was told to load no extensions", { args: ["--no-extensions", "-e", "../agent/extensions/scripted.ts"] }], ["lists its extensions", { config: { extensions: ["extensions/scripted.ts"] } }]]) {
   await run(`a child behind a stop gets no message where the session ${what}, since it can lack the guard`, { extensions: { "guard.ts": GUARD }, ...more }, async (s) => {
     s.lost = ["kid 1"];

@@ -177,15 +177,26 @@ await run("a message goes to a child at work only while the session may send to 
   await until(() => s.results("steer_subagent").length === 1, "the first message");
   await s.idle();
   await s.rpc({ type: "prompt", message: "/keep-models claude-one,gpt-one" });
+  await s.prompt(tell({}), { text: "ok" });
+  await until(() => s.results("steer_subagent").length === 2, "the message to the model that the child has gone on to");
+  await s.idle();
+  await s.rpc({ type: "prompt", message: "/keep-models claude-one" });
   await s.prompt(tell({}), tell({ mode: "now" }), { text: "ok" });
-  await until(() => s.results("steer_subagent").length === 3, "the refusals");
-  const [first, ...later] = s.results("steer_subagent").map((r) => r.text);
-  assert.match(first, /reads the message at its next step/);
+  await until(() => s.results("steer_subagent").length === 4, "the refusals");
+  const [first, second, ...later] = s.results("steer_subagent").map((r) => r.text);
+  for (const text of [first, second]) assert.match(text, /reads the message at its next step/);
   for (const text of later) assert.equal(text, "Nothing was sent. kid runs on scripted/claude-two, and this session cannot use that model now.");
   s.fails(2, /^Nothing was sent/);
   fs.writeFileSync(path.join(s.cwd, "go"), "");
   await until(() => s.notices().length === 1, "the result");
   assert.match(s.notices()[0], /name="kid" state="done"[^]*through/);
+});
+
+await run("a child that a guard has moved to a model off the user's list, at the provider of its own, gets its brief", { settings: { enabledModels: ["scripted/claude-one", "scripted/gpt-one"] }, extensions: { "guard.ts": `export default (pi) => pi.on("session_start", async (_e, ctx) => { if (process.env.PI_SUBAGENTS_DEPTH) await pi.setModel(ctx.modelRegistry.find("scripted", "claude-two")); });` } }, async (s) => {
+  await s.prompt(agent(script({ text: "ran" }), { model: "gpt-one", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^>]* model="scripted\/claude-two"[^]*ran/);
+  assert.deepEqual(s.requests(1).map((r) => r.model), ["claude-two"]);
 });
 
 await run("a message and a child in line go out only while the user's list has the model", { config: { maxConcurrent: 1 }, extensions: { "keep.ts": KEEP } }, async (s) => {

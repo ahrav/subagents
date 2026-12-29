@@ -274,6 +274,21 @@ await run("a reload that brings another version of this package ends a child at 
   await s.settled(2);
 });
 
+await run("a fork while a child is at work gives one end of its pass, and tells the fork", { extensions: { "count.ts": `import * as fs from "node:fs"; export default (pi) => { if (!process.env.PI_SUBAGENTS_DEPTH) for (const name of ["begun", "ended"]) pi.events.on("subagents:" + name, (e) => fs.appendFileSync(process.env.SCRIPT_LOG + ".passes", name + " " + e.pass + "\\n")); };` } }, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
+  await until(() => s.requests(1).length === 1, "the child's first request");
+  s.ends(s.requests(1)[0].pid);
+  s.lost = ["kid 1"];
+  await s.prompt({ text: "a later turn" });
+  await s.settled(2);
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  await s.rpc({ type: "fork", entryId: messages[1].entryId });
+  await s.prompt({ text: "in the fork" });
+  await s.settled(3);
+  assert.deepEqual(s.notices().map((text) => /name="kid" state="stopped"/.test(text)), [true]);
+  assert.deepEqual(fs.readFileSync(`${s.log}.passes`, "utf8").trim().split("\n"), ["begun 1", "ended 1"]);
+});
+
 /** Holds a child's process back for a moment behind its answer. */
 const LINGER = (ms) => `export default (pi) => pi.on("session_shutdown", () => (process.env.PI_SUBAGENTS_DEPTH ? new Promise((r) => setTimeout(r, ${ms})) : undefined));`;
 
