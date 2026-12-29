@@ -73,23 +73,21 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
       refuse(params);
       let children: Child[];
       let notes: string[] = [];
+      const asked = {
+        ...(params.subagent_type === undefined ? {} : { role: params.subagent_type }),
+        ...(params.name === undefined ? {} : { name: params.name }),
+        ...(params.model === undefined ? {} : { model: params.model }),
+        ...(params.thinking === undefined ? {} : { thinking: params.thinking as string }),
+        ...(params.pair === undefined ? {} : { pair: params.pair }),
+        ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
+      };
       if (params.resume) {
         const child = manager.find(params.resume);
         if (child.state === "running" || child.state === "queued") throw new Error(`${child.name} is still at work. Use steer_subagent.`);
-        manager.resume(child, params.prompt, params.against === undefined ? undefined : manager.find(params.against));
+        notes = manager.resume(child, params.prompt, params.against === undefined ? undefined : manager.find(params.against), asked);
         children = [child];
       } else {
-        ({ children, notes } = manager.launch({
-          prompt: params.prompt,
-          label: params.description,
-          role: params.subagent_type ?? "worker",
-          ...(params.name === undefined ? {} : { name: params.name }),
-          ...(params.model === undefined ? {} : { model: params.model }),
-          ...(params.thinking === undefined ? {} : { thinking: params.thinking as string }),
-          ...(params.against === undefined ? {} : { against: params.against }),
-          ...(params.pair === undefined ? {} : { pair: params.pair }),
-          ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
-        }));
+        ({ children, notes } = manager.launch({ role: "worker", ...asked, prompt: params.prompt, label: params.description, ...(params.against === undefined ? {} : { against: params.against }) }));
       }
       if (params.run_in_background === false) {
         await attend(children, signal);

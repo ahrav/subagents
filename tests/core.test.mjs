@@ -1,26 +1,15 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, alive, call, script, sleep, until } from "./support/session.mjs";
+import { Session, agent, alive, call, entry, pi, run, script, sleep, until } from "./support/session.mjs";
 
-const RELOAD = `export default (pi) => pi.registerCommand("again", { description: "reload", handler: async (_a, ctx) => { await ctx.reload(); } });`;
+const RELOAD = `import * as fs from "node:fs"; export default (pi) => {
+  pi.registerCommand("again", { description: "reload", handler: async (_a, ctx) => { await ctx.reload(); } });
+  pi.on("session_start", (e) => { if (e.reason === "reload") fs.writeFileSync(process.env.SCRIPT_LOG + ".reloaded", ""); });
+};`;
 const childText = (s) => s.requests(1).map((r) => r.last);
-
-async function run(name, options, body) {
-  await test(name, { concurrency: false, timeout: 90_000 }, async () => {
-    const s = Session.start(options);
-    try {
-      await body(s);
-    } catch (error) {
-      error.message += `\nnotices: ${JSON.stringify(s.notices()).slice(0, 2500)}`;
-      error.message += `\nstderr: ${s.stderr.slice(-1500)}\nlast: ${JSON.stringify(s.records.slice(-4)).slice(0, 2000)}`;
-      throw error;
-    } finally {
-      await s.stop();
-    }
-  });
-}
 
 await run("a background result arrives once, by itself, with its cost", {}, async (s) => {
   await s.prompt(agent(script({ text: "child answer" })), { text: "launched" });
@@ -61,7 +50,7 @@ await run("a result that comes during a tool step is read at the next step", {},
   await s.settled(1);
   const parent = s.requests(0);
   assert.equal(parent.length, 3);
-  assert.match(parent[2].last, /early bird/);
+  assert.match(parent[2].last, /state="done"[^]*early bird/);
 });
 
 await run("steering reaches a child at its next step", {}, async (s) => {
@@ -167,12 +156,15 @@ await run("after an abort, results wait for the user's next message", {}, async 
 });
 
 await run("a child outlives a reload and its result still arrives", { extensions: { "again.ts": RELOAD } }, async (s) => {
-  await s.prompt(agent(script(call("bash", { command: "sleep 2.5" }), { text: "still here" }), { name: "kid" }), { text: "ok" });
+  await s.prompt(agent(script(call("bash", { command: "until [ -e go ]; do sleep 0.1; done" }), { text: "still here" }), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   await s.settled(1);
   const { pid } = s.requests(1)[0];
   await s.rpc({ type: "prompt", message: "/again" });
+  await until(() => fs.existsSync(`${s.log}.reloaded`), "the reload");
   assert.ok(alive(pid));
+  assert.equal(s.notices().length, 0);
+  fs.writeFileSync(path.join(s.cwd, "go"), "");
   await until(() => s.notices().length === 1, "the result after the reload");
   assert.match(s.notices()[0], /still here/);
 });
@@ -182,7 +174,8 @@ await test("a child ends when its parent is killed", { timeout: 60_000 }, async 
   await s.prompt(agent(script(call("bash", { command: "sleep 300" }))), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   const { pid } = s.requests(1)[0];
-  s.child.kill("SIGKILL");
+  assert.ok(alive(pid));
+  await s.kill();
   await until(() => !alive(pid), "the child's end", 10_000);
   await s.stop();
 });
@@ -192,6 +185,7 @@ await test("quitting stops children, and the next run of the session can continu
   await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   const { pid } = s.requests(1)[0];
+  assert.ok(alive(pid));
   await s.stop({ keep: true });
   await until(() => !alive(pid), "the child's end", 7000);
   const again = Session.start({ dir: s.dir, args: ["--continue"] });
@@ -228,11 +222,9 @@ await run("a dialog in a child is answered as cancelled", { extensions: { "ask.t
   assert.ok(childText(s).some((t) => t.includes("answer: false")));
 });
 
-await run("a print run stays until its children are through", { }, async (s) => {
-  const { spawnSync } = await import("node:child_process");
-  const root = path.resolve(import.meta.dirname, "..");
-  const out = spawnSync(process.execPath, [path.join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"), "-p", "-e", path.join(root, "src/index.ts"), "--model", "scripted/claude-one", script(agent(script({ text: "child done", delayMs: 500 })), { text: "launched" }, { text: "final words" })], { cwd: s.cwd, encoding: "utf8", timeout: 30_000, env: { ...process.env, PI_CODING_AGENT_DIR: s.agentDir, SCRIPT_LOG: s.log, PI_OFFLINE: "1", AWS_PROFILE: "", AWS_EC2_METADATA_DISABLED: "true", AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" } });
+await run("a print run stays until its children are through", {}, async (s) => {
+  const out = spawnSync(process.execPath, [pi, "-p", "-e", entry, "--model", "scripted/claude-one", script(agent(script({ text: "child done", delayMs: 500 })), { text: "launched" }, { text: "final words" })], { cwd: s.cwd, encoding: "utf8", timeout: 30_000, env: s.env });
   assert.deepEqual([out.status, out.signal, out.error], [0, null, undefined], out.stderr);
   assert.match(out.stdout, /final words/, out.stderr);
-  assert.ok(s.requests(0).some((r) => r.last.includes("child done")));
+  assert.match(s.requests(0).at(-1).last, /state="done"[^]*child done/);
 });

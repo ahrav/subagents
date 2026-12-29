@@ -38,8 +38,11 @@ test("a name that fits several models, or none, is an error that lists names", (
   // A named provider holds, also where another one has the same model.
   assert.equal(findModel(all, "openrouter/claude-opus-5-6", "amazon-bedrock"), opusRouter);
   assert.equal(findModel([opus, opusRouter], "Amazon-Bedrock/opus 5.6", "openrouter"), opus);
-  assert.equal(findModel(all, "anthropic/opus 5.6", "amazon-bedrock"), opusRouter);
-  for (const text of ["amazon-bedrock/claude-opus-5-6", "amazon-bedrock/opus"]) assert.throws(() => findModel([opusRouter], text, "openrouter"), /unavailable here\. Available: openrouter\//, text);
+  assert.equal(findModel(all, "anthropic/claude-opus-5.6", "amazon-bedrock"), opusRouter, "the whole id of a route");
+  const direct = model("anthropic", "claude-opus-5.6");
+  assert.equal(findModel([opusRouter, direct], "anthropic/claude-opus-5.6", "openrouter"), direct, "a provider goes ahead of a route's id");
+  assert.throws(() => findModel([opusRouter, model("anthropic", "claude-haiku-5-5")], "anthropic/claude-opus-5.6", "openrouter"), /unavailable here/);
+  for (const text of ["amazon-bedrock/claude-opus-5-6", "amazon-bedrock/opus", "anthropic/opus 5.6"]) assert.throws(() => findModel([opusRouter], text, "openrouter"), /unavailable here\. Available: openrouter\//, text);
 });
 
 test("the first usable model outside the avoided families is taken", () => {

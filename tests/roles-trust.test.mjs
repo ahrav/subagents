@@ -3,17 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, script } from "./support/session.mjs";
+import { Session, agent, run, script } from "./support/session.mjs";
 
 const now = { run_in_background: false };
-
-async function run(name, options, body) {
-  await test(name, { timeout: 90_000 }, async (t) => {
-    const s = Session.start(options);
-    t.after(() => s.stop());
-    await body(s);
-  });
-}
 
 /** Bounds of other packages, by the role that has each. */
 const others = { a: "excludeTools: bash", b: "extensions: false", c: "exclude_extensions: some-package", d: "toolBudget: { hard: 5 }", e: "permission:\n  bash: deny" };

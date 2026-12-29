@@ -78,8 +78,9 @@ A second family can catch what the first one misses.
 - `pair: true` runs one brief on two families that do not see each other. Both answers arrive together.
 - `resume` with `against` hands a finished child the other's answer, for one round of challenge.
 
-These calls fail when no second family is usable. The `reviewer` role prefers another family than your session's and
-says so when it finds none.
+These calls fail when no second family is usable. The `reviewer` role prefers another family than your session's. A
+second family that no role, setting or call names comes from your `enabledModels`, or without that list from the provider
+your session runs on, and the answer says which model it is.
 
 ## Roles
 
@@ -92,8 +93,8 @@ says so when it finds none.
 | `scout` | Looking one thing up | Claude Haiku 5.5, Claude Sonnet 5.6 | medium |
 | `general-purpose` | Briefs and skills that ask for it by name. It has the tools of a new session and starts no subagent | Your session's model | Your session's level |
 
-The first model of the list that your session can use runs. With none of them, the child runs on your session's model and
-the answer to the call says so. When `enabledModels` is set, children use those models only.
+The first model of the list that your session can use runs. With none of them, and no second family to take, the child
+runs on your session's model and the answer to the call says so. When `enabledModels` is set, children use those models only.
 
 A Markdown file in `~/.pi/agent/agents/` or, in a trusted project, `.agents/agents/` or `.pi/agents/` adds a role or
 replaces one. The later place wins:
@@ -119,7 +120,11 @@ A role file with `enabled: false` gives no role, and takes the name from the pla
 `toolBudget`. These keys bound a role in other packages and have no effect here. The start of the session and a call for
 the role say why.
 
-The model and level in a call win over the role's. A model that cannot run fails the call.
+The model and level in a call win over the role's. A model that cannot run fails the call. In `provider/model` the
+provider holds: the call fails where that provider lacks the model.
+
+`resume` continues a child as it was started. A call that names another model or folder with it, or asks for a pair, fails.
+Another role, level or name is not taken, and the answer says so.
 
 `Agent` refuses `schedule`, `isolated` and `max_turns`, which other packages take, and its answer names the way to do each
 here.

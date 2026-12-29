@@ -66,15 +66,17 @@ function preferred(models: AnyModel[], provider: string | undefined): AnyModel {
 
 /**
  * Finds the one model `text` names among `usable`: by `provider/id`, by id, by base name, then by a part of the base name.
- * Two routes to the same model count as one. A text that fits several models throws with their names. A name ahead of a slash holds: it is the provider,
- * or the lab in the id of a route, and the brief goes to no other one.
+ * Two routes to the same model count as one. A text that fits several models throws with their names. A name ahead of a slash is the provider, and the
+ * brief goes to no other one. Where no provider here has that name, the text can only be the whole id of a route.
  */
 export function findModel(usable: readonly AnyModel[], text: string, provider?: string): AnyModel {
-  const exact = usable.filter((m) => refOf(m) === text || m.id === text);
-  if (exact.length) return preferred(exact, provider);
+  const whole = usable.find((m) => refOf(m) === text);
+  if (whole) return whole;
   const slash = text.indexOf("/");
   const place = slash === -1 ? undefined : text.slice(0, slash).toLowerCase();
-  const open = place === undefined ? usable : usable.filter((m) => m.provider.toLowerCase() === place || m.id.toLowerCase().startsWith(`${place}/`));
+  const open = place === undefined ? usable : usable.filter((m) => m.provider.toLowerCase() === place);
+  const exact = (open.length ? open : usable).filter((m) => m.id === text);
+  if (exact.length) return preferred(exact, provider);
   const wanted = loose(baseName(text.slice(slash + 1)));
   const named = open.filter((m) => loose(baseName(m.id)) === wanted);
   if (named.length) return preferred(named, provider);

@@ -330,12 +330,25 @@ export class Manager {
     return { children, notes };
   }
 
-  /** Gives a child that is not at work a new pass in its own session. */
-  resume(child: Child, message: string, against?: Child): void {
+  /**
+   * Gives a child that is not at work a new pass in its own session, as it was started. `asked` is what the call says beside the message. Another model or
+   * folder, or a pair, is an error, since the answer would read as the one that was asked for. The rest comes back as a note.
+   */
+  resume(child: Child, message: string, against?: Child, asked: Partial<LaunchRequest> = {}): string[] {
     this.role(child.role);
     this.refuseStopped(message);
+    const { ctx } = this.live();
+    const { text = "", effort } = asked.model ? parseModelRequest(asked.model) : {};
+    const other = [
+      ...(text && refOf(findModel(this.usable(ctx), text, ctx.model?.provider)) !== child.model ? [`on ${child.model}`] : []),
+      ...(asked.cwd && path.resolve(ctx.cwd, asked.cwd) !== child.cwd ? [`in ${child.cwd}`] : []),
+      ...(asked.pair ? ["alone"] : []),
+    ];
+    if (other.length) throw new Error(`Nothing was sent. ${child.name} goes on ${other.join(" and ")}, as it was started. Start a new subagent for anything else.`);
+    const kept = Object.entries({ role: [asked.role, child.role], level: [asked.thinking ?? effort, child.effort], name: [asked.name?.trim(), child.name] }).filter(([, [wish, has]]) => wish && wish !== has);
     child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${against.text ?? this.lastText(against)}` : message);
     this.enqueue(child);
+    return kept.length ? [`${child.name} keeps what it was started with: ${kept.map(([what, [, has]]) => `${what} ${has}`).join(", ")}.`] : [];
   }
 
   /** Delivers a message by whatever way the child's state allows, and says which it was. */
@@ -470,7 +483,7 @@ export class Manager {
    */
   private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext, avoid: ReadonlySet<string>, must = avoid.size > 0): Choice {
     const notes: string[] = [];
-    const usable = ctx.scopedModels.length ? ctx.scopedModels.map((s) => s.model as AnyModel) : (ctx.modelRegistry.getAvailable() as AnyModel[]);
+    const usable = this.usable(ctx);
     const own = this.config.roles[role.name];
     const provider = ctx.model?.provider;
     const outside = avoid.size === 0 && role.family === "other" && ctx.model ? new Set([familyOf(ctx.model)]) : avoid;
@@ -485,7 +498,11 @@ export class Manager {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
       const found = firstModel(usable, names, provider, outside);
       if (found) ({ model, effort: suffix } = found);
-      else if (outside.size) model = usable.find((m) => !outside.has(familyOf(m)));
+      else if (outside.size) {
+        // Nothing names this model, so it comes from the user's own list, or without one from the provider that the session runs on.
+        model = usable.find((m) => !outside.has(familyOf(m)) && (ctx.scopedModels.length > 0 || m.provider === provider));
+        if (model && names.length) notes.push(`None of the role's models is usable here, so it runs on ${refOf(model)}, for another model family.`);
+      }
       if (!model && must) throw new Error(`No model outside the family ${[...avoid].join(", ")} is usable here.`);
       if (!model) {
         model = ctx.model as AnyModel | undefined;
@@ -499,6 +516,11 @@ export class Manager {
     const { level, asked: lowered } = chooseEffort(model, asked);
     if (lowered) notes.push(`${model.id} has no level ${lowered}; it runs at ${level}.`);
     return { model, effort: level, notes };
+  }
+
+  /** The user's own list of models, or without one each model with a login. */
+  private usable(ctx: ExtensionContext): AnyModel[] {
+    return ctx.scopedModels.length ? ctx.scopedModels.map((s) => s.model as AnyModel) : (ctx.modelRegistry.getAvailable() as AnyModel[]);
   }
 
   private freeName(role: string): string {

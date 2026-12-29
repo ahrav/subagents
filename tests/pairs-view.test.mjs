@@ -3,21 +3,7 @@ import { test } from "node:test";
 import { callText, noticeText, resultText, strip } from "../src/view.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { activity } from "../src/pass.ts";
-import { Session, agent, call, script, sleep, until } from "./support/session.mjs";
-
-async function run(name, options, body) {
-  await test(name, { timeout: 90_000 }, async () => {
-    const s = Session.start(options);
-    try {
-      await body(s);
-    } catch (error) {
-      error.message += `\ntools: ${JSON.stringify(s.results("Agent")).slice(0, 1500)}\nnotices: ${JSON.stringify(s.notices()).slice(0, 2500)}\nstderr: ${s.stderr.slice(-1500)}`;
-      throw error;
-    } finally {
-      await s.stop();
-    }
-  });
-}
+import { Session, agent, call, run, script, sleep, until } from "./support/session.mjs";
 
 await run("a pair runs one brief on two families and both answers arrive together", {}, async (s) => {
   await s.prompt(agent(script({ text: "view", delayMs: 200 }), { name: "check", pair: true }), { text: "ok" });

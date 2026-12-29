@@ -2,21 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, call, script, sleep, until } from "./support/session.mjs";
-
-async function run(name, options, body) {
-  await test(name, { timeout: 90_000 }, async () => {
-    const s = Session.start(options);
-    try {
-      await body(s);
-    } catch (error) {
-      error.message += `\nnotices: ${JSON.stringify(s.notices()).slice(0, 2500)}\nstderr: ${s.stderr.slice(-1500)}`;
-      throw error;
-    } finally {
-      await s.stop();
-    }
-  });
-}
+import { Session, agent, call, run, script, sleep, until } from "./support/session.mjs";
 
 await run("a wait wakes the session once with the output", {}, async (s) => {
   await s.prompt(call("wait_for", { command: "sleep 1; echo built", label: "the build" }), { text: "waiting" });
@@ -53,7 +39,7 @@ await run("a child that waits is not finished until it has been woken", {}, asyn
   await s.prompt(agent(script(call("wait_for", { command: "sleep 2; echo ripe" }), { text: "not yet" }, { text: "picked" })), { text: "ok" });
   await until(() => s.notices().length === 1, "the result");
   assert.match(s.notices()[0], /picked/);
-  assert.ok(s.requests(1).at(-1).last.includes("ripe"));
+  assert.match(s.requests(1).at(-1).last, /The command ended:[^]*ripe/);
 });
 
 await run("a child may start a child; its result and cost come up; a third level has no Agent tool", { roles: { boss: "---\ndescription: delegates\ntools: bash, Agent\n---\nDelegate." } }, async (s) => {
@@ -61,7 +47,7 @@ await run("a child may start a child; its result and cost come up; a third level
   await s.prompt(agent(script(inner, { text: "delegated" }, { text: "all in" }), { subagent_type: "boss" }), { text: "ok" });
   await until(() => s.notices().length === 1, "the result");
   assert.match(s.notices()[0], /all in/);
-  assert.ok(s.requests(1).at(-1).last.includes("from below"));
+  assert.match(s.requests(1).at(-1).last, /state="done"[^]*from below/);
   assert.deepEqual(s.requests(2)[0].tools, ["bash"]);
   const { data } = await s.rpc({ type: "get_session_stats" });
   await s.settled(2);
@@ -111,6 +97,37 @@ await run("a check runs outside the author's family", {}, async (s) => {
   );
   await s.settled(1);
   assert.deepEqual(s.requests(1).map((r) => r.model), ["gpt-one", "claude-one", "gpt-one"]);
+});
+
+await run("without a list of models, a second family that nobody names is one of the session's own provider", {
+  settings: { enabledModels: undefined },
+  extensions: { "a-elsewhere.ts": `export default (pi) => pi.registerProvider("elsewhere", { name: "elsewhere", apiKey: "x", baseUrl: "http://127.0.0.1:9", api: "openai-completions", models: [{ id: "gemini-x", name: "gemini-x", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 9000, maxTokens: 900 }] });` },
+}, async (s) => {
+  const { models } = (await s.rpc({ type: "get_available_models" })).data;
+  assert.ok(models.some((m) => m.provider === "elsewhere"));
+  await s.prompt(agent(script({ text: "seen" }), { subagent_type: "reviewer", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /None of the role's models is usable here, so it runs on scripted\/gpt-one[^]*state="done" role="reviewer" model="scripted\/gpt-one"/);
+});
+
+await run("a child goes on as it was started: another model, folder or a pair is refused, and the rest is named", {}, async (s) => {
+  const go = (more) => call("Agent", { description: "x", resume: "kid", prompt: script({ text: "went on" }), run_in_background: false, ...more });
+  await s.prompt(
+    agent(script({ text: "first" }), { name: "kid", model: "claude-two", thinking: "low", run_in_background: false }),
+    go({ model: "gpt-one" }), go({ model: "gemini" }), go({ cwd: ".." }), go({ pair: true }),
+    go({ model: "scripted/claude-two", cwd: ".", subagent_type: "worker", thinking: "low", name: "kid" }),
+    go({ subagent_type: "scout", model: "claude-two:high", name: "other" }),
+    { text: "ok" },
+  );
+  await s.settled(1);
+  const [, model, none, cwd, pair, same, rest] = s.results("Agent").map((r) => r.text);
+  assert.match(model, /Nothing was sent\. kid goes on on scripted\/claude-two, as it was started\. Start a new subagent/);
+  assert.match(none, /"gemini" is unavailable here/);
+  assert.match(cwd, /Nothing was sent\. kid goes on in \/.*\/work,/);
+  assert.match(pair, /Nothing was sent\. kid goes on alone,/);
+  assert.match(same, /^<subagent name="kid" state="done"[^]*went on/);
+  assert.match(rest, /^kid keeps what it was started with: role worker, level low, name kid\.\n<subagent name="kid" state="done"/);
+  assert.deepEqual(s.requests(1).map((r) => `${r.model} ${r.effort}`), Array(3).fill("claude-two low"));
 });
 
 await run("a child loads only the listed extensions and those its tools need", {

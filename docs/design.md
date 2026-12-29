@@ -73,6 +73,10 @@ The design follows a review of how subagent tools were used across a large set o
     knows counts as a stop.
 16. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
+17. A brief goes to a provider that the call, the role, a setting or the user's own
+    list of models names, or to the one that the session runs on.
+18. A child goes on as it was started. `resume` with another model or folder, or
+    with `pair`, sends nothing.
 
 ## Plan
 

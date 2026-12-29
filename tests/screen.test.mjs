@@ -9,7 +9,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { Reader } from "../src/reader.ts";
 import { Screen, inOrder, layout } from "../src/screen.ts";
 import { Transcript, ribbon, summarize } from "../src/transcript.ts";
-import { sleep, until } from "./support/session.mjs";
+import { until } from "./support/session.mjs";
 
 const plain = { fg: (_c, t) => t, bold: (t) => t, inverse: (t) => `[${t}]` };
 let dir;
@@ -17,7 +17,12 @@ before(() => {
   initTheme("dark");
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-screen-"));
 });
-after(() => fs.rmSync(dir, { recursive: true, force: true }));
+/** Every screen that a test opened. Its timer would hold the process behind a test that failed. */
+const opened = new Set();
+after(() => {
+  for (const screen of opened) screen.dispose();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
 
 const line = (value) => `${JSON.stringify(value)}\n`;
 const message = (m) => line({ type: "message", message: m });
@@ -160,6 +165,7 @@ function open(children, files = {}, size = { columns: 120, rows: 30 }) {
   const tui = { terminal: size, requestRender() {} };
   const keys = { matches: (data, id) => ({ "tui.select.up": "\x1b[A", "tui.select.down": "\x1b[B", "tui.select.cancel": "\x1b", "tui.select.pageUp": "\x1b[5~", "tui.select.pageDown": "\x1b[6~" })[id] === data };
   const screen = new Screen(tui, plain, keys, manager, (o) => outcomes.push(o));
+  opened.add(screen);
   return { screen, calls, outcomes, size, listeners, draw: () => screen.render(size.columns), press: (...all) => all.forEach((k) => screen.handleInput(k)) };
 }
 
@@ -181,8 +187,9 @@ test("every row fits at every size, in every state of the screen", async () => {
   const files = Object.fromEntries(children.map((c) => [c.id, run]));
   for (const columns of [10, 24, 31, 50, 80, 103, 104, 140, 260]) {
     for (const rows of [5, 8, 12, 20, 24, 60]) {
-      const s = open(children, files, { columns, rows });
-      await sleep(3);
+      const s = open(children, files);
+      await until(() => s.draw().some((l) => l.includes("built twice")), "the run");
+      Object.assign(s.size, { columns, rows });
       for (const key of ["", "\r", "\x1b[A", "\x1b[A", "\r", "?", "?", "/", "secret", "\r", "s", "\x1b", "x", "\x1b[6~", "\t", "\x1b", "\x1b"]) {
         if (key) s.press(key);
         const lines = s.draw();
@@ -222,7 +229,6 @@ test("keys read, open, jump, find, message and stop; each hint names a key that 
   assert.deepEqual(s.outcomes, [{ kind: "new" }]);
   s.press("\x1b");
   assert.deepEqual(s.outcomes[1], { kind: "close" });
-  s.screen.dispose();
 });
 
 test("a click opens a step, a click on the ribbon goes to that time, the wheel scrolls", async () => {
@@ -235,11 +241,14 @@ test("a click opens a step, a click on the ribbon goes to that time, the wheel s
   assert.ok(s.draw().some((l) => l.includes("- 2 old")));
   at("click", layout(120, 30, true).list + 3, 2);
   assert.ok(s.draw().some((l) => /▎ .*(Fix the parser|Where is|I read)/.test(l)));
-  at("wheel", 60, 10, { wheelDelta: 3 });
+  s.size.rows = 12;
+  const before = s.draw();
+  at("wheel", 60, 8, { wheelDelta: 3, height: 12 });
+  assert.notDeepEqual(s.draw(), before);
+  s.size.rows = 30;
   const two = s.draw().findIndex((l) => /two/.test(l.slice(0, 30)));
   at("click", 5, two);
   assert.ok(s.draw().some((l) => /two {2}job of two/.test(l)));
-  s.screen.dispose();
 });
 
 test("without a subagent the screen says how to start one", () => {
@@ -247,7 +256,6 @@ test("without a subagent the screen says how to start one", () => {
   assert.ok(s.draw().some((l) => l.includes("press a to start one")));
   s.press("\r", "s", "x", "/", "\t", "j");
   assert.equal(s.calls.length, 0);
-  s.screen.dispose();
 });
 
 test("paths are shown from the child's folder, or from home", () => {
@@ -266,12 +274,10 @@ test("what is being written follows the last step, wrapped, and keeps to its sha
   const at = lines.findIndex((l) => l.includes("$ ls"));
   assert.match(lines[at + 2], /First paragraph goes on/);
   assert.ok(lines.findIndex((l) => l.includes("Last words")) > at + 4);
-  s.screen.dispose();
   live.text = "word\n\n".repeat(5000);
   const long = write("live-long.jsonl", Array.from({ length: 80 }, (_, i) => says(T0 + i * 10, 1, uses(`c${i}`, "bash", { command: `echo ${i}` })) + result(`c${i}`, T0 + i * 10 + 5, 1, "x")).join(""));
   const l = open([kid], { kid: long });
   await until(() => l.draw().some((row) => row.includes("echo 79")), "the long run");
   assert.equal(l.draw().length, 30);
   assert.ok(l.draw().filter((row) => row.includes("$ echo")).length >= 16);
-  l.screen.dispose();
 });

@@ -11,8 +11,11 @@ initTheme("dark");
 const paint = { fg: (_c, t) => `\x1b[38;2;120;120;200m${t}\x1b[39m`, bold: (t) => `\x1b[1m${t}\x1b[22m` };
 const at = (xs, q) => xs.toSorted((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * q))];
 
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-bench-"));
+process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+
 function make(steps, printed) {
-  const file = path.join(os.tmpdir(), `ui-bench-${process.pid}-${steps}.jsonl`);
+  const file = path.join(dir, `${steps}.jsonl`);
   const out = [JSON.stringify({ type: "session", version: 3, id: "x" })];
   let now = 1_798_000_000_000;
   for (let i = 0; i < steps; i++) {
@@ -38,6 +41,7 @@ for (const file of files) {
     await transcript.refresh();
     opens.push(performance.now() - from);
   }
+  if (!transcript.steps.length) throw new Error(`${file} has no step to show.`);
   let block = 0;
   let last = performance.now();
   let going = true;
@@ -50,7 +54,8 @@ for (const file of files) {
   setImmediate(beat);
   await new Transcript(file).refresh();
   going = false;
-  const longest = block;
+  // The stretch from the last beat to the end of the read counts too.
+  const longest = Math.max(block, performance.now() - last);
   const reader = new Reader(transcript, paint);
   let from = performance.now();
   reader.render(100, 40, 0);
@@ -65,11 +70,12 @@ for (const file of files) {
     reader.render(100, 40, 0);
     frames.push(performance.now() - from);
   }
-  const largest = transcript.steps.reduce((best, s, i) => ((s.tool?.result?.length ?? 0) > (transcript.steps[best].tool?.result?.length ?? 0) ? i : best), 0);
+  const sizes = transcript.steps.map((s) => s.tool?.result?.length ?? 0);
+  const largest = Math.max(...sizes);
   from = performance.now();
-  reader.toggle(largest, 0);
+  if (largest) reader.toggle(sizes.indexOf(largest), 0);
   reader.render(100, 40, 0);
-  const open = performance.now() - from;
+  const open = largest ? performance.now() - from : undefined;
   from = performance.now();
   await transcript.search("no such words");
   const find = performance.now() - from;
@@ -77,6 +83,5 @@ for (const file of files) {
   ribbon(transcript.spans, 100);
   const strip = performance.now() - from;
   const ms = (x) => x.toFixed(x < 1 ? 2 : 1);
-  console.log([(fs.statSync(file).size / 1e6).toFixed(1), transcript.steps.length, ms(at(opens, 0.5)), ms(longest), ms(first), `${ms(at(frames, 0.5))} / ${ms(at(frames, 0.99))}`, `${ms(at(scrolls, 0.5))} / ${ms(at(scrolls, 0.99))}`, ms(open), ms(find), ms(strip)].join(" | "));
+  console.log([(fs.statSync(file).size / 1e6).toFixed(1), transcript.steps.length, ms(at(opens, 0.5)), ms(longest), ms(first), `${ms(at(frames, 0.5))} / ${ms(at(frames, 0.99))}`, `${ms(at(scrolls, 0.5))} / ${ms(at(scrolls, 0.99))}`, open === undefined ? "no result" : ms(open), ms(find), ms(strip)].join(" | "));
 }
-if (!given.length) for (const file of files) fs.unlinkSync(file);
