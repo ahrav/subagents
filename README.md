@@ -92,6 +92,16 @@ work. Nearly all of it is pi's start.
 
 `npm run bench` measures this again.
 
+## Other extensions
+
+An extension can meet this one on `pi.events`:
+
+- `subagents:roles` carries an array. Push the path of a directory with role files into it.
+- `subagents:ended` carries a record of each finished pass: name, role, state, model, effort, turns, cost, duration and
+  session file.
+
+[pi-relay](https://github.com/ahrav/pi-relay) uses both.
+
 ## Development
 
 `npm test` runs unit tests and tests with real pi processes on a scripted provider. `AGENTS.md` holds the rules for changes.
