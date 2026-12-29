@@ -72,6 +72,14 @@ await run("a child may start a child; its result and cost come up; a third level
   const { data } = await s.rpc({ type: "get_session_stats" });
   assert.deepEqual([0, 1, 2].map((depth) => s.requests(depth).length), [3, 3, 1]);
   assert.ok(Math.abs(data.cost - 0.07) < 1e-9, `each of seven requests once: ${data.cost}`);
+  // The first line of each session file names the file of the session that started it.
+  const top = (await s.rpc({ type: "get_state" })).data.sessionFile;
+  const heads = new Map(s.files().map((file) => [file, JSON.parse(fs.readFileSync(file, "utf8").split("\n", 1)[0])]));
+  const below = (parent) => [...heads].filter(([, head]) => head.parentSession === parent).map(([file]) => file);
+  assert.equal(heads.size, 3);
+  assert.equal(heads.get(top).parentSession, undefined);
+  assert.equal(below(top).length, 1);
+  assert.equal(below(below(top)[0]).length, 1);
 });
 
 const fixed = "---\ndescription: fixed\nmodel: gpt-one\nthinking: low\ntools: bash\n---\nWork.";
@@ -238,11 +246,13 @@ await run("a message does not go to an address that the session has left", { ext
   s.fails(1, /^Nothing was sent/);
 });
 
-await run("a session that a command of such a child starts keeps to its own list", { settings: { enabledModels: ["scripted/claude-one"] }, env: { PI_SUBAGENTS_NEAR: "0123456789abcdef" } }, async (s) => {
+await run("a session that a command of such a child starts keeps to its own list and has no parent", { settings: { enabledModels: ["scripted/claude-one"] }, env: { PI_SUBAGENTS_NEAR: "0123456789abcdef", PI_SUBAGENTS_PARENT_FILE: "0123456789abcdef /above.jsonl" } }, async (s) => {
   await s.prompt(agent("a brief", { model: "claude-two" }), { text: "ok" });
   await until(() => s.results("Agent").length === 1, "the answer to the call");
   assert.match(s.results("Agent")[0].text, /"claude-two" is unavailable here/);
   s.fails(1, /"claude-two" is unavailable here/);
+  const { sessionFile } = (await s.rpc({ type: "get_state" })).data;
+  assert.equal(JSON.parse(fs.readFileSync(sessionFile, "utf8").split("\n", 1)[0]).parentSession, undefined);
 });
 
 await run("a child of a session whose list the user emptied keeps its own children at that session's provider", { settings: { enabledModels: ["scripted/*", "second/*"] }, env: { SCRIPT_SECOND: "1" }, extensions: { "keep.ts": KEEP }, roles: { boss: "---\ndescription: delegates\ntools: bash, Agent\n---\nDelegate." } }, async (s) => {

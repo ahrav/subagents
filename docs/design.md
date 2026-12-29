@@ -76,7 +76,8 @@ The design follows a review of how subagent tools were used across a large set o
     later runs or its forks, also while its child is still at work. A message to a
     child counts as a brief until an answer follows it, and messages that went out
     as one text count together too. A stop reason that nobody knows counts as a stop.
-    Another branch or a fork that goes on from a point ahead of the stop knows it.
+    Another branch or a fork that goes on from a point ahead of the stop knows it,
+    and so does a child that starts children of its own.
     A message to the child itself, at work or not, goes only to one that has the
     extensions that pi finds, since a guard among them takes it.
 17. A child gets the session's word on trust, a yes or a no, in the session's own
@@ -109,6 +110,8 @@ The design follows a review of how subagent tools were used across a large set o
 27. Other extensions of the session hear of each pass, with its whole text, before it
     starts. Each result and each notice names its children by id, since a later child
     can take a name.
+28. The first line of a child's session file names the file of the session that
+    started it. Without that the newest file can pass for the user's own session.
 
 ## Plan
 
