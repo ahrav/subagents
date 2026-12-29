@@ -24,7 +24,7 @@ export const DEFAULTS: Config = {
   extensions: "all",
   stallMinutes: 20,
   models: [],
-  key: "alt+s",
+  key: "alt+w",
   roles: {},
 };
 
@@ -38,7 +38,7 @@ const CHECKS: { [K in keyof Config]: [(value: unknown) => value is Config[K], st
   extensions: [(v): v is "all" | string[] => v === "all" || isStrings(v), '"all" or a list of paths'],
   stallMinutes: [(v): v is number => typeof v === "number" && v > 0, "a positive number"],
   models: [isStrings, "a list of model names"],
-  key: [(v): v is string => typeof v === "string", "a key such as alt+s, or an empty text"],
+  key: [(v): v is string => typeof v === "string", "a key such as alt+w, or an empty text"],
   roles: [
     (v): v is Config["roles"] => isObject(v) && Object.values(v).every((r) => isObject(r) && Object.entries(r).every(([k, x]) => (k === "model" || k === "thinking") && typeof x === "string")),
     "an object of { model?, thinking? } by role name",

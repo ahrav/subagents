@@ -67,11 +67,11 @@ const theme = { fg: (_c, t) => t };
 
 test("the strip fits its rows and columns, lines up, and counts what it leaves out", () => {
   const child = (name, state = "running") => ({ name, state, label: "job", model: "p/claude-x", startedAt: Date.now() - 65_000, pass: { progress: { phase: "tools", doing: "bash ls -la" } } });
-  assert.deepEqual(strip([], [], 60, 6, theme, "alt+s"), []);
-  const three = strip([child("a"), child("longer"), child("q", "queued")], ["wait-1: x"], 40, 6, theme, "alt+s");
-  assert.deepEqual(three, ["● a       bash ls -la              1m05s", "● longer  bash ls -la              1m05s", "◷ wait-1: x", "○ 1 in line                  alt+s opens"]);
-  assert.deepEqual(strip([child("a")], [], 40, 6, theme, "alt+s").slice(1), ["                             alt+s opens"]);
-  const many = strip(Array.from({ length: 12 }, (_, i) => child(`n${i}`)), [], 40, 3, theme, "alt+s");
+  assert.deepEqual(strip([], [], 60, 6, theme, "alt+w"), []);
+  const three = strip([child("a"), child("longer"), child("q", "queued")], ["wait-1: x"], 40, 6, theme, "alt+w");
+  assert.deepEqual(three, ["● a       bash ls -la              1m05s", "● longer  bash ls -la              1m05s", "◷ wait-1: x", "○ 1 in line                  alt+w opens"]);
+  assert.deepEqual(strip([child("a")], [], 40, 6, theme, "alt+w").slice(1), ["                             alt+w opens"]);
+  const many = strip(Array.from({ length: 12 }, (_, i) => child(`n${i}`)), [], 40, 3, theme, "alt+w");
   assert.equal(many.length, 3);
   assert.match(many[2], /^○ 10 more/);
   assert.deepEqual(strip([child("a"), child("b")], [], 40, 1, theme, ""), ["● 2 at work"]);

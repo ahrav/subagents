@@ -28,7 +28,7 @@ The four tools add about 4,600 characters to a session's tool text.
 
 ## Watching and reading
 
-While children work, a strip above the prompt shows what each one does. `alt+s` or `/subagents` opens the screen.
+While children work, a strip above the prompt shows what each one does. `alt+w` or `/subagents` opens the screen.
 
 - **The list** has the children at work first, then the ended ones, latest first.
 - **The run** shows every message, thought and tool call from the first to the last, and follows a child that is at
@@ -117,7 +117,7 @@ The model and level in a call win over the role's. A model that cannot run fails
 | `maxDepth` | 2 | Levels of children below the main session |
 | `extensions` | `"all"` | What a child loads: every installed extension, or a list of paths. A list makes children lighter. Extensions that a role's tools come from are added |
 | `stallMinutes` | 20 | A child whose model sends nothing for this long is stopped |
-| `key` | `"alt+s"` | Opens the screen. An empty text binds no key |
+| `key` | `"alt+w"` | Opens the screen. An empty text binds no key |
 | `models` | `[]` | Models to try after the role's own |
 | `roles` | `{}` | `{ "worker": { "model": "...", "thinking": "..." } }` |
 
