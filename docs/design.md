@@ -66,9 +66,11 @@ The design follows a review of how subagent tools were used across a large set o
     trusted project. A file with a bound that has no effect here takes the name away.
 14. A provider's stop is the reason of a pass until an answer follows it. A fault,
     an abort and a message that an extension takes leave it standing.
-15. A brief that a stop has ended does not go out again from this session, its later
-    runs or its forks. A stop reason that nobody knows counts as a stop.
-16. A child gets the session's trust in the session's own folder alone.
+15. A brief behind which a stop stands does not go out again from this session, its
+    later runs or its forks, also while its child is still at work. What a pass was
+    given counts as its brief. A stop reason that nobody knows counts as a stop.
+16. A child gets the session's word on trust, a yes or a no, in the session's own
+    folder alone.
 
 ## Plan
 

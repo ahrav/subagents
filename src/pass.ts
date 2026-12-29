@@ -152,6 +152,11 @@ export class Pass {
     return this.process.pid;
   }
 
+  /** The words of a provider's stop that no answer has followed so far. */
+  get stopped(): string | undefined {
+    return this.byProvider;
+  }
+
   /** Keeps `progress.live` up to date until the returned function is called. */
   watchLive(): () => void {
     this.watchers += 1;

@@ -97,9 +97,10 @@ Write tests for the change in the brief. Run them, and break the code once to se
 
 `delegates: false` keeps the `Agent` tools out of a role without a `tools` list.
 
-A role file with `enabled: false`, `disallowed_tools`, `isolated` or `max_turns` gives no role, and takes the name from the
-places before it. These keys bound a role in other packages and have no effect here. The start of the session and a call
-for the role say why.
+A role file with `enabled: false` gives no role, and takes the name from the places before it. So does one with
+`disallowed_tools`, `excludeTools`, `isolated`, `extensions: false`, `exclude_extensions`, `permission`, `max_turns` or
+`toolBudget`. These keys bound a role in other packages and have no effect here. The start of the session and a call for
+the role say why.
 
 The model and level in a call win over the role's. A model that cannot run fails the call.
 
@@ -111,9 +112,10 @@ here.
 - A child succeeds when its last message stopped by itself and holds text. Anything else is a failure. The failure
   carries the text so far and the path of the session, and a message to the child continues it.
 - When a provider stops a child's request for its content, the result gives the provider's words. A call with the same
-  brief is then refused under every name, role and model, in this session, its later runs and its forks.
-- A child is trusted in your session's own folder. In another one it is trusted where pi's list of trusted folders or
-  `defaultProjectTrust` says so.
+  brief is then refused under every name, role and model, in this session, its later runs and its forks. While the child
+  is still being sent again, such a call is refused too, and it may go out once an answer has come.
+- A child is trusted in your session's own folder if the session is. In another one it is trusted where pi's list of
+  trusted folders or `defaultProjectTrust` says so.
 - A result arrives at the end of the current tool step, before the session settles, or at once when it is idle. Results
   that are ready together arrive together. After Escape they wait for your next message.
 - `/reload` leaves children running. Quitting stops them, and a later run of the session can continue them.

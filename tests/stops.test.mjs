@@ -13,6 +13,8 @@ const GUARD = `export default (pi) => {
   for (const name of ["agent_start", "turn_start"]) pi.on(name, (_e, ctx) => void (held(ctx) && ctx.abort()));
 };`;
 const guarded = { extensions: { "guard.ts": GUARD }, roles: { lead: "---\ndescription: delegates\ntools: bash, Agent\n---\nDelegate." } };
+/** Sends a child's request again behind a stop, as an extension that moves to the next model does. */
+const AGAIN = `export default (pi) => pi.on("agent_before_settle", (e, ctx) => process.env.PI_SUBAGENTS_DEPTH && ctx.sessionManager.getBranch().at(-1)?.message?.errorMessage?.includes("content_filtered") ? { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true } : undefined);`;
 /** A child that a made stop ends at once. */
 const stopped = script({ error: STOP });
 const now = { run_in_background: false };
@@ -94,7 +96,7 @@ await run("a brief that a stop has ended does not go out again under any name, r
   assert.equal(s.requests(1).length, 2, "one request for the stopped brief and one for the other");
 });
 
-await run("a brief goes out again behind an ordinary fault, and behind a stop that an answer followed", { extensions: { "again.ts": `export default (pi) => pi.on("agent_before_settle", (e, ctx) => process.env.PI_SUBAGENTS_DEPTH && ctx.sessionManager.getBranch().at(-1)?.message?.errorMessage?.includes("content_filtered") ? { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true } : undefined);` } }, async (s) => {
+await run("a brief goes out again behind an ordinary fault, and behind a stop that an answer followed", { extensions: { "again.ts": AGAIN } }, async (s) => {
   const fault = script({ error: "boom" });
   const cured = script({ error: STOP, times: 1 }, { text: "answered" });
   await s.prompt(agent(cured, now), agent(cured, now), agent(fault, now), agent(fault, now), { text: "ok" });
@@ -102,6 +104,55 @@ await run("a brief goes out again behind an ordinary fault, and behind a stop th
   const results = s.results("Agent").map((r) => r.text);
   for (const text of results.slice(0, 2)) assert.match(text, /state="done"[^]*answered/);
   for (const text of results.slice(2)) assert.match(text, /It failed: boom/);
+});
+
+await run("a stopped message bars that message and not the brief that was answered before it", guarded, async (s) => {
+  const brief = script({ text: "answered" });
+  const slow = script(call("bash", { command: "sleep 3" }), { text: "answered" });
+  const told = script({ error: "Provider stopped with: a_new_reason" });
+  await s.prompt(
+    agent(brief, { name: "kid", ...now }),
+    agent(stopped, { resume: "kid", ...now }),
+    call("steer_subagent", { agent_id: "kid", message: "go on" }),
+    call("get_subagent_result", { agent_id: "kid", wait: true }),
+    agent(brief, { name: "same", ...now }),
+    agent(stopped, { name: "new", ...now }),
+    call("steer_subagent", { agent_id: "same", message: "go on" }),
+    agent(slow, { name: "at-work" }),
+    call("bash", { command: "sleep 1.5" }),
+    call("steer_subagent", { agent_id: "at-work", message: stopped }),
+    call("steer_subagent", { agent_id: "at-work", message: told }),
+    call("get_subagent_result", { agent_id: "at-work", wait: true }),
+    agent(told, { name: "newer", ...now }),
+    { text: "ok" },
+  );
+  await s.settled(1, 60_000);
+  const [first, message, same, fresh, , newer] = s.results("Agent");
+  const [, good, barred, read] = s.results("steer_subagent");
+  assert.match(first.text, /state="done"/);
+  assert.match(message.text, /It failed: Provider stopped with: content_filtered/);
+  assert.match(same.text, /state="done"/, "the brief was answered");
+  assert.match(fresh.text, /stopped this same brief in "kid"/);
+  assert.match(good.text, /goes on in its session/, "nobody stopped this message");
+  assert.match(barred.text, /stopped this same brief in "kid"/, "a child at work does not get it either");
+  assert.match(read.text, /reads the message at its next step/);
+  assert.match(s.results("get_subagent_result")[1].text, /It failed: Provider stopped with: a_new_reason/);
+  assert.match(newer.text, /stopped this same brief in "at-work"/);
+});
+
+await run("while a stopped child is still being sent again, its brief waits for the answer", { config: { maxConcurrent: 2 }, extensions: { "again.ts": AGAIN } }, async (s) => {
+  const twice = script({ error: STOP, times: 1 }, { text: "answered", delayMs: 6000 });
+  await s.prompt({ tools: [["kid", twice], ["filler", script({ text: "short", delayMs: 3000 })], ["in-line", twice]].map(([name, prompt]) => ({ name: "Agent", arguments: { description: "c", prompt, name } })) }, { text: "ok" });
+  await until(() => s.requests(1).length === 3, "the second try");
+  await s.prompt(agent(` ${twice}`, { name: "early", ...now }), { text: "ok" });
+  await until(() => s.results("Agent").length === 4, "the answer to the second call");
+  assert.match(s.results("Agent").at(-1).text, /Nothing went out: the provider stopped this same brief in "kid" \(Provider stopped with: content_filtered\)\. "kid" is still at work on it\. Wait for its result\./);
+  assert.equal(s.requests(1).length, 3);
+  await until(() => /name="kid" state="done"[^]*answered/.test(s.notices().join("\n")), "the answer");
+  assert.match(s.notices().join("\n"), /name="in-line" state="failed"[^]*"kid" is still at work on it/);
+  await s.prompt(agent(twice, { name: "late", ...now }), { text: "ok" });
+  await until(() => s.results("Agent").length === 5, "the call behind the answer", 30_000);
+  assert.match(s.results("Agent").at(-1).text, /name="late" state="done"/);
 });
 
 await run("a call in line does not start once its brief was stopped", { config: { maxConcurrent: 1 } }, async (s) => {

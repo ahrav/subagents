@@ -36,8 +36,8 @@ export interface Saved {
   startedAt: number;
   endedAt?: number;
   error?: string;
-  /** The digest of its brief. */
-  brief?: string;
+  /** The digests of what its last pass was given. Behind a stop they stay until an answer follows. */
+  brief?: string[];
   /** The words of a provider's stop that no answer has followed. */
   stop?: string;
   spent: Spent;
@@ -90,11 +90,12 @@ const digest = (brief: string): string => createHash("sha256").update(brief.trim
 /** The reason of an end that came after a provider's stop, with the words of the stop ahead of it. */
 const afterStop = (error: string, stop: string | undefined): string => (stop === undefined || error.includes(stop) ? error : `${stop}. After that: ${error}`);
 
-/** Thrown for a brief that a provider's stop has ended, with the words of that stop. */
+/** Thrown for a brief that a provider stopped, with the words of that stop. */
 class StoppedBrief extends Error {
   readonly stop: string;
-  constructor(name: string, stop: string) {
-    super(`Nothing went out: the provider stopped this same brief in "${name}" (${stop}). A stopped request does not go out again under another name, role or model. Report the stop.`);
+  constructor(name: string, stop: string, atWork: boolean) {
+    const next = atWork ? `"${name}" is still at work on it. Wait for its result.` : "A stopped request does not go out again under another name, role or model. Report the stop.";
+    super(`Nothing went out: the provider stopped this same brief in "${name}" (${stop}). ${next}`);
     this.stop = stop;
   }
 }
@@ -248,7 +249,8 @@ export class Manager {
   }
 
   /**
-   * Throws where `brief` is the text of a brief that a provider's stop has ended: a stopped request does not go out again under another name, role or model.
+   * Throws where a provider stopped `brief` and no answer has followed: a stopped request does not go out again under another name, role or model. A
+   * child that is still being sent again behind its stop counts too.
    * The children of the whole session count, those of other branches too, and so do those of each session that it was forked from.
    */
   private refuseStopped(brief: string): void {
@@ -267,9 +269,10 @@ export class Manager {
     for (const child of this.children.values()) known.set(child.id, child);
     const wanted = digest(brief);
     for (const child of known.values()) {
-      if (child.brief !== wanted) continue;
-      const stop = this.children.has(child.id) ? child.stop : this.stopOf(child);
-      if (stop !== undefined) throw new StoppedBrief(child.name, stop);
+      if (!child.brief?.includes(wanted)) continue;
+      const here = this.children.get(child.id);
+      const stop = here?.pass ? here.pass.stopped : here ? here.stop : this.stopOf(child);
+      if (stop !== undefined) throw new StoppedBrief(child.name, stop, here?.pass !== undefined);
     }
   }
 
@@ -313,7 +316,6 @@ export class Manager {
         state: "queued",
         passes: 0,
         startedAt: Date.now(),
-        brief: digest(request.prompt),
         spent: { turns: 0, usage: noUsage() },
         waiting: [request.prompt],
         watchers: 0,
@@ -344,6 +346,7 @@ export class Manager {
     if (child.pass) {
       const became = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
       if (became === "taken") return `An extension of ${child.name}'s session took the message for itself, so its model does not get it.`;
+      if (became === "read" && child.pass?.stopped === undefined) child.brief = [child.brief ?? [], digest(message)].flat();
       if (became === "read") return now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.`;
       await child.ended;
     }
@@ -536,10 +539,12 @@ export class Manager {
     child.passes += 1;
     child.startedAt = Date.now();
     delete child.text;
-    this.save(child);
     try {
-      // While it stood in line, another child with the same brief can have ended by a stop.
+      // While it stood in line, the provider can have stopped the same brief in another child.
       for (const message of messages) this.refuseStopped(message);
+      // A message to a child behind its stop is not what the provider stopped, so another child may still get it.
+      if (child.stop === undefined || !child.brief) child.brief = messages.map(digest);
+      this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });
       child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome));
     } catch (error) {
@@ -561,8 +566,8 @@ export class Manager {
     for (const file of plan.skills) args.push("--skill", file);
     if (!role.projectContext) args.push("--no-context-files");
     if (role.prompt) args.push(role.promptMode === "replace" ? "--system-prompt" : "--append-system-prompt", role.prompt);
-    // This session's trust is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
-    if (ctx.isProjectTrusted() && fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push("--approve");
+    // This session's word on trust, a yes or a no, is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
+    if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     return { args, cwd: child.cwd, env, stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
