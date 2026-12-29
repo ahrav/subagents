@@ -3,7 +3,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil
 import { Type } from "typebox";
 import { installLadder } from "./ladder.ts";
 import { type Child, Manager } from "./manager.ts";
-import { drawn, Strip, describe, registerView, strip, stripRows } from "./view.ts";
+import { Strip, describe, drawn, registerView } from "./view.ts";
 import { EFFORTS, type Effort } from "./models.ts";
 import { REPORT_KEY, depth } from "./protocol.ts";
 import { Waits } from "./waits.ts";
@@ -47,7 +47,8 @@ function agentText(manager: Manager): string {
   ].join("\n");
 }
 
-function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
+/** `attend` waits for children to end and lets the strip name them meanwhile. */
+function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (children: Child[], signal: AbortSignal | undefined) => Promise<void>): void {
   pi.registerTool({
     name: "Agent",
     ...drawn("Agent"),
@@ -91,7 +92,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
         }));
       }
       if (params.run_in_background === false) {
-        await Promise.all(children.map((child) => manager.wait(child, signal)));
+        await attend(children, signal);
         return text([...notes, ...children.map((child) => manager.read(child))].join("\n"));
       }
       const started = children.map((child) => `${child.name} ${child.state === "queued" ? "is in line behind other subagents" : "has started"} (${child.role}, ${child.model}, ${child.effort}).`);
@@ -130,7 +131,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
     async execute(_id, params, signal) {
       if (params.agent_id === undefined) return text(manager.list().slice(-40).map(describe).join("\n") || "No subagent has been started.");
       const child = manager.find(params.agent_id);
-      if (params.wait) await manager.wait(child, signal);
+      if (params.wait) await attend([child], signal);
       return text(manager.read(child));
     },
   });
@@ -209,13 +210,34 @@ export default function subagents(pi: ExtensionAPI): void {
   };
   waits = new Waits(manager.inbox, show);
 
-  if (level < manager.config.maxDepth) registerAgentTools(pi, manager);
+  const awaited: Child[] = [];
+  const attend = async (children: Child[], signal: AbortSignal | undefined): Promise<void> => {
+    awaited.push(...children);
+    show();
+    try {
+      await Promise.all(children.map((child) => manager.wait(child, signal)));
+    } finally {
+      for (const child of children) awaited.splice(awaited.indexOf(child), 1);
+      show();
+    }
+  };
+  if (level < manager.config.maxDepth) registerAgentTools(pi, manager, attend);
   registerWait(pi, waits);
   if (level === 0) registerView(pi, manager, waits, manager.config.key);
 
   pi.on("session_start", (event, ctx) => {
     ui = ctx.ui;
-    if (level === 0 && ctx.mode === "tui") widget = new Strip(ctx.ui, () => manager.activeCount + waits.size > 0, (width, height, theme) => strip(manager.list(), waits.list(), width, stripRows(height), theme, manager.screenSeen ? "" : manager.config.key));
+    if (level === 0 && ctx.mode === "tui") {
+      widget = new Strip(ctx.ui, () => ({
+        children: manager.list(),
+        waits: waits.list(),
+        ready: manager.inbox.size,
+        session: manager.inbox.session,
+        awaited: awaited.filter((c) => c.state === "running" || c.state === "queued"),
+        key: manager.screenSeen ? "" : manager.config.key,
+        now: Date.now(),
+      }));
+    }
     manager.bind(pi, ctx);
     manager.onChange = show;
     if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));
@@ -247,7 +269,10 @@ export default function subagents(pi: ExtensionAPI): void {
     const message = inbox.take();
     return message && { message };
   });
-  pi.on("agent_start", () => inbox.started());
+  pi.on("agent_start", () => {
+    inbox.started();
+    show();
+  });
   pi.on("turn_end", (event) => {
     report();
     if ((event.message as { stopReason?: string }).stopReason !== "toolUse") return undefined;
@@ -263,5 +288,6 @@ export default function subagents(pi: ExtensionAPI): void {
   pi.on("agent_settled", (event) => {
     inbox.settled(event.aborted);
     report();
+    show();
   });
 }

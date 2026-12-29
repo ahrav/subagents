@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callText, noticeText, resultText, strip } from "../src/view.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { activity } from "../src/pass.ts";
 import { Session, agent, call, script, sleep, until } from "./support/session.mjs";
 
@@ -65,17 +66,50 @@ await run("a result names the model that gave it when the child changed models",
 
 const theme = { fg: (_c, t) => t };
 
+const NOW = 1_800_000_000_000;
+const paint = { fg: (_c, t) => t, bold: (t) => t };
+const kid = (name, state = "running", since = 1000) => ({ name, state, label: "job", model: "p/claude-x", startedAt: NOW - 65_000, pass: { spent: { turns: 3 }, progress: { phase: "tools", since: NOW - since, doing: "bash ls -la" } } });
+const look = (state, width = 100, rows = 7) => strip({ children: [], waits: [], ready: 0, session: "idle", awaited: [], key: "", now: NOW, ...state }, width, rows, paint);
+
+test("the strip says when the session waits, for whom, and that it goes on by itself", () => {
+  assert.deepEqual(look({}), []);
+  assert.match(look({ children: [kid("a")] })[0], /^\S Waiting for a {2}This session goes on by itself when it is done\.$/);
+  assert.match(look({ children: [kid("a"), kid("b", "queued")], waits: ["wait-1: x"] })[0], /Waiting for 2 subagents and 1 command {2}.* when one is done/);
+  assert.match(look({ children: [kid("a"), kid("b")], session: "running" })[0], /^\S 2 subagents at work$/);
+  assert.match(look({ children: [kid("a"), kid("b")], session: "running", awaited: [kid("b")] })[0], /Waiting for b$/);
+});
+
+test("after an abort the strip says that results wait for the user", () => {
+  assert.match(look({ children: [kid("a")], session: "held" })[0], /a still at work {2}You stopped this session\. Results will come with your next message/);
+  assert.match(look({ ready: 2, session: "held" })[0], /^● 2 results ready {2}Your next message brings them in/);
+  assert.deepEqual(look({ ready: 2 }), [], "an idle session takes them at once");
+});
+
+test("the mark of the strip turns with the time", () => {
+  const marks = new Set(Array.from({ length: 20 }, (_, i) => look({ children: [kid("a")], now: NOW + i * 120 })[0][0]));
+  assert.equal(marks.size, 10);
+});
+
 test("the strip fits its rows and columns, lines up, and counts what it leaves out", () => {
-  const child = (name, state = "running") => ({ name, state, label: "job", model: "p/claude-x", startedAt: Date.now() - 65_000, pass: { progress: { phase: "tools", doing: "bash ls -la" } } });
-  assert.deepEqual(strip([], [], 60, 6, theme, "alt+w"), []);
-  const three = strip([child("a"), child("longer"), child("q", "queued")], ["wait-1: x"], 40, 6, theme, "alt+w");
-  assert.deepEqual(three, ["● a       bash ls -la              1m05s", "● longer  bash ls -la              1m05s", "◷ wait-1: x", "○ 1 in line                  alt+w opens"]);
-  assert.deepEqual(strip([child("a")], [], 40, 6, theme, "alt+w").slice(1), ["                             alt+w opens"]);
-  const many = strip(Array.from({ length: 12 }, (_, i) => child(`n${i}`)), [], 40, 3, theme, "alt+w");
-  assert.equal(many.length, 3);
-  assert.match(many[2], /^○ 10 more/);
-  assert.deepEqual(strip([child("a"), child("b")], [], 40, 1, theme, ""), ["● 2 at work"]);
-  assert.equal(strip([child("a")], [], 40, 1, theme, "").length, 1);
+  assert.deepEqual(look({ children: [kid("a"), kid("longer", "running", 40_000), kid("q", "queued")], waits: ["wait-1: x"] }, 70).slice(1), [
+    "  a       bash ls -la                                  3 turns · 1m05s",
+    "  longer  bash ls -la · 40s                            3 turns · 1m05s",
+    "  ◷ wait-1: x",
+    "  ○ 1 in line",
+  ]);
+  const many = look({ children: Array.from({ length: 12 }, (_, i) => kid(`n${i}`)), key: "alt+w" }, 90, 4);
+  assert.equal(many.length, 4);
+  assert.match(many[0], /alt\+w opens$/);
+  assert.match(many[3], /○ 10 more/);
+  for (const session of ["idle", "running", "held"]) {
+    for (const width of [10, 20, 33, 60, 104, 250]) {
+      for (const rows of [1, 4, 7]) {
+        const lines = look({ children: [kid("漢字-with-a-very-long-name-that-goes-on", "running", 90_000), kid("b"), kid("c", "queued")], waits: [`wait-1: ${"long ".repeat(60)}`], session, key: "alt+w" }, width, rows);
+        assert.ok(lines.length <= rows);
+        for (const line of lines) assert.ok(visibleWidth(line) <= width, `${session} ${width}x${rows}: ${JSON.stringify(line)}`);
+      }
+    }
+  }
 });
 
 test("a notice shows its first lines until it is expanded", () => {

@@ -30,6 +30,8 @@ export interface Spent {
 
 export interface Progress {
   phase: "starting" | "model" | "tools" | "waiting";
+  /** When the phase began. */
+  since: number;
   /** The last tool call or the start of the last text. */
   doing: string;
   /** Steering messages the child has not read yet. */
@@ -111,7 +113,7 @@ export function activity(progress: Pick<Progress, "phase" | "doing"> | undefined
 
 export class Pass {
   readonly spent: Spent = { turns: 0, usage: noUsage() };
-  readonly progress: Progress = { phase: "starting", doing: "", unread: 0 };
+  readonly progress: Progress = { phase: "starting", since: Date.now(), doing: "", unread: 0 };
   private readonly process: PiProcess;
   private readonly onChange: () => void;
   private readonly onEnd: (outcome: Outcome) => void;
@@ -291,7 +293,7 @@ export class Pass {
         return;
       case "agent_settled":
         this.settled = true;
-        this.progress.phase = "waiting";
+        this.enter("waiting");
         this.maybeFinish();
         break;
     }
@@ -299,6 +301,7 @@ export class Pass {
   }
 
   private enter(phase: Progress["phase"]): void {
+    if (phase !== this.progress.phase) this.progress.since = Date.now();
     this.progress.phase = phase;
     this.quietSince = Date.now();
     this.seenBytes = this.process.bytes;

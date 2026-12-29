@@ -177,7 +177,7 @@ test("running children come first, and the latest to end leads the rest", () => 
 
 test("every row fits at every size, in every state of the screen", async () => {
   const run = write("fit.jsonl", RUN);
-  const children = [child("run-漢字-with-a-very-long-name-indeed", "running", { pass: { progress: { phase: "model", doing: "bash x", unread: 0, live: { kind: "text", text: `writing 漢字 ${"long ".repeat(80)}` } }, spent, watchLive: () => () => {} } }), child("bad", "failed", { error: `boom ${"why ".repeat(60)}` }), child("wait", "queued"), ...Array.from({ length: 30 }, (_, i) => child(`k${i}`, "done"))];
+  const children = [child("run-漢字-with-a-very-long-name-indeed", "running", { pass: { progress: { since: Date.now(), phase: "model", doing: "bash x", unread: 0, live: { kind: "text", text: `writing 漢字 ${"long ".repeat(80)}` } }, spent, watchLive: () => () => {} } }), child("bad", "failed", { error: `boom ${"why ".repeat(60)}` }), child("wait", "queued"), ...Array.from({ length: 30 }, (_, i) => child(`k${i}`, "done"))];
   const files = Object.fromEntries(children.map((c) => [c.id, run]));
   for (const columns of [10, 24, 31, 50, 80, 103, 104, 140, 260]) {
     for (const rows of [5, 8, 12, 20, 24, 60]) {
@@ -197,7 +197,7 @@ test("every row fits at every size, in every state of the screen", async () => {
 
 test("keys read, open, jump, find, message and stop; each hint names a key that works", async () => {
   const run = write("keys.jsonl", RUN);
-  const s = open([child("kid", "running", { pass: { progress: { phase: "tools", doing: "", unread: 0 }, spent, watchLive: () => () => {} } }), child("other", "done")], { kid: run, other: run });
+  const s = open([child("kid", "running", { pass: { progress: { since: Date.now(), phase: "tools", doing: "", unread: 0 }, spent, watchLive: () => () => {} } }), child("other", "done")], { kid: run, other: run });
   await until(() => s.draw().some((l) => l.includes("built twice")), "the run");
   assert.match(s.draw().at(-1), /enter read.*s send a message.*x stop.*a new subagent.*\? keys.*esc close/);
   s.press("\r", "E");
@@ -258,7 +258,7 @@ test("paths are shown from the child's folder, or from home", () => {
 
 test("what is being written follows the last step, wrapped, and keeps to its share in a long run", async () => {
   const live = { kind: "text", text: `First paragraph ${"goes on ".repeat(30)}\n\n**Last words**` };
-  const kid = child("kid", "running", { pass: { progress: { phase: "model", doing: "bash ls", unread: 0, live }, spent: { ...spent, turns: 0 }, watchLive: () => () => {} } });
+  const kid = child("kid", "running", { pass: { progress: { since: Date.now(), phase: "model", doing: "bash ls", unread: 0, live }, spent: { ...spent, turns: 0 }, watchLive: () => () => {} } });
   const short = write("live.jsonl", says(T0, 1, uses("a", "bash", { command: "ls" })) + result("a", T0 + 5, 1, "x"));
   const s = open([kid], { kid: short });
   await until(() => s.draw().some((l) => l.includes("$ ls")), "the run");

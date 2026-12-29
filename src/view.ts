@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, MessageRenderOptions, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type TUI, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { NOTICE } from "./inbox.ts";
+import { type Inbox, NOTICE } from "./inbox.ts";
 import type { Child, Manager } from "./manager.ts";
 import { baseName } from "./models.ts";
 import { activity } from "./pass.ts";
@@ -20,57 +20,115 @@ export function describe(child: Child): string {
 }
 
 /** How many rows the strip may take: a small terminal keeps its rows for the conversation. */
-export const stripRows = (rows: number): number => (rows < 16 ? 1 : rows < 30 ? 3 : 6);
+export const stripRows = (rows: number): number => (rows < 16 ? 1 : rows < 30 ? 4 : 7);
 
-/**
- * The strip above the prompt: one row for each child at work, with what it does and for how long. Names share a column, and the time stands at the right edge.
- * When there are more than fit, the last row counts the rest. With a single row it is a summary. `key` is named until the user has opened the screen once.
- */
-export function strip(children: readonly Child[], waits: readonly string[], width: number, rows: number, theme: Pick<Theme, "fg">, key: string): string[] {
-  const running = children.filter((c) => c.state === "running");
-  const queued = children.filter((c) => c.state === "queued").length;
-  const total = running.length + queued + waits.length;
-  if (total === 0) return [];
-  const hint = key && theme.fg("dim", `${key} opens`);
-  const count = (n: number, what: string): string => (n ? `${n} ${what}` : "");
-  if (rows === 1 && total > 1) return [ends(`${theme.fg("accent", "●")} ${[count(running.length, "at work"), count(queued, "in line"), count(waits.length, waits.length === 1 ? "wait" : "waits")].filter(Boolean).join(", ")}`, hint, width)];
-  const names = Math.min(24, Math.floor(width / 3), Math.max(0, ...running.map((c) => visibleWidth(c.name))));
-  const lines = running.map((c) => {
-    const name = truncateToWidth(c.name, names, "…");
-    return ends(`${theme.fg("accent", "●")} ${name}${" ".repeat(names - visibleWidth(name))}  ${theme.fg("dim", oneLine(activity(c.pass?.progress)))}`, theme.fg("dim", age(Date.now() - c.startedAt)), width);
-  });
-  lines.push(...waits.map((w) => truncateToWidth(theme.fg("dim", `◷ ${oneLine(w)}`), width, "…")));
-  const shown = lines.length + (queued ? 1 : 0) > rows ? lines.slice(0, rows - 1) : lines;
-  const rest = [count(lines.length - shown.length, "more"), count(queued, "in line")].filter(Boolean).join(", ");
-  if (rest) return [...shown, ends(theme.fg("dim", `○ ${rest}`), hint, width)];
-  return hint && shown.length < rows ? [...shown, ends("", hint, width)] : shown;
+const FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const FRAME_MS = 120;
+/** A step this long shows its own time, so that a long command reads as one. */
+const LONG_STEP_MS = 5_000;
+
+export interface StripState {
+  children: readonly Child[];
+  /** Commands of `wait_for`. */
+  waits: readonly string[];
+  /** Finished work that the session has not taken yet. */
+  ready: number;
+  session: Inbox["session"];
+  /** Children that a tool call of the session is waiting for right now. */
+  awaited: readonly Child[];
+  /** Opens the screen. It is named until the user has opened the screen once. */
+  key: string;
+  now: number;
 }
 
-/** Holds the strip in place and redraws it once a second while there is something to show. No timer runs otherwise. */
+const several = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+const and = (parts: string[]): string => parts.filter(Boolean).join(" and ");
+
+/** The first row: who is at work, whether the session waits for them, and what happens when they are done. */
+function headline(state: StripState, active: readonly Child[]): { text: string; more: string } {
+  const { waits, ready, session, awaited } = state;
+  const names = (children: readonly Child[]): string => (children.length === 0 ? "" : children.length === 1 ? children[0]!.name : several(children.length, "subagent"));
+  const all = and([names(active), waits.length ? several(waits.length, "command") : ""]);
+  const one = active.length + waits.length === 1;
+  if (session === "held") {
+    if (!all) return { text: `${several(ready, "result")} ready`, more: "Your next message brings them in." };
+    return { text: `${all} still at work`, more: `You stopped this session. ${ready ? `${several(ready, "result")} and what follows` : "Results"} will come with your next message.` };
+  }
+  if (session === "idle") return { text: `Waiting for ${all}`, more: `This session goes on by itself when ${one ? "it is" : "one is"} done.` };
+  if (awaited.length) return { text: `Waiting for ${names(awaited)}`, more: "" };
+  return { text: `${all} at work`, more: "" };
+}
+
+/**
+ * The strip above the prompt. Its first row says whether the session waits, with a mark that turns. A row for each child at work follows, with what it does,
+ * for how long, and how far it is. When there are more than fit, the last row counts the rest. With a single row the first one stands alone.
+ */
+export function strip(state: StripState, width: number, rows: number, theme: Pick<Theme, "fg" | "bold">): string[] {
+  const { children, waits, now } = state;
+  const running = children.filter((c) => c.state === "running");
+  const queued = children.filter((c) => c.state === "queued");
+  const active = [...running, ...queued];
+  const held = state.session === "held";
+  if (active.length + waits.length === 0 && !(held && state.ready)) return [];
+  const spin = theme.fg("accent", FRAMES[Math.floor(now / FRAME_MS) % FRAMES.length]!);
+  const { text, more } = headline(state, active);
+  const mark = active.length + waits.length ? spin : theme.fg("warning", "●");
+  const head = `${mark} ${theme.fg(held ? "warning" : "accent", theme.bold(text))}`;
+  const hint = state.key && theme.fg("dim", `${state.key} opens`);
+  const full = more && visibleWidth(head) + visibleWidth(more) + visibleWidth(hint) + 5 <= width ? `${head}  ${theme.fg("muted", more)}` : head;
+  const lines = [ends(full, hint, width)];
+  if (rows === 1) return lines;
+  const names = Math.min(24, Math.floor(width / 3), Math.max(0, ...running.map((c) => visibleWidth(c.name))));
+  const body = running.map((c) => {
+    const progress = c.pass?.progress;
+    const step = progress ? now - progress.since : 0;
+    const name = truncateToWidth(c.name, names, "…");
+    const turns = c.pass?.spent.turns ?? 0;
+    const time = theme.fg("dim", [turns && width >= 60 ? several(turns, "turn") : "", age(now - c.startedAt)].filter(Boolean).join(" · "));
+    const long = step >= LONG_STEP_MS ? ` · ${age(step)}` : "";
+    const does = truncateToWidth(oneLine(activity(progress)), Math.max(4, width - names - 6 - visibleWidth(time) - visibleWidth(long)), "…");
+    return ends(`  ${name}${" ".repeat(names - visibleWidth(name))}  ${theme.fg("dim", does + long)}`, time, width);
+  });
+  body.push(...waits.map((w) => truncateToWidth(theme.fg("dim", `  ◷ ${oneLine(w)}`), width, "…")));
+  const room = rows - 1;
+  const shown = body.length + (queued.length ? 1 : 0) > room ? body.slice(0, room - 1) : body;
+  const rest = [body.length > shown.length ? `${body.length - shown.length} more` : "", queued.length ? `${queued.length} in line` : ""].filter(Boolean).join(", ");
+  return [...lines, ...shown, ...(rest ? [truncateToWidth(theme.fg("dim", `  ○ ${rest}`), width, "…")] : [])];
+}
+
+/**
+ * Holds the strip in place. While the session waits, its mark turns at the pace of pi's own. While the session runs, pi draws often enough by itself, and one
+ * redraw a second keeps the times right. With nothing at work no timer runs.
+ */
 export class Strip {
   private timer: NodeJS.Timeout | undefined;
+  private pace = 0;
   private tui: TUI | undefined;
-  private readonly rows: (width: number, height: number, theme: Theme) => string[];
-  private readonly busy: () => boolean;
+  private readonly state: () => StripState;
 
-  constructor(ui: ExtensionContext["ui"], busy: () => boolean, rows: (width: number, height: number, theme: Theme) => string[]) {
-    this.busy = busy;
-    this.rows = rows;
+  constructor(ui: ExtensionContext["ui"], state: () => StripState) {
+    this.state = state;
     ui.setWidget(WIDGET, (tui, theme) => {
       this.tui = tui;
-      return { render: (width) => this.rows(width, tui.terminal.rows, theme), invalidate: () => {} };
+      return { render: (width) => strip(this.state(), width, stripRows(tui.terminal.rows), theme), invalidate: () => {} };
     });
   }
 
   update(): void {
     this.tui?.requestRender();
-    if (!this.busy()) this.close();
-    else this.timer ??= setInterval(() => this.update(), 1000).unref();
+    const { children, waits, session } = this.state();
+    const busy = waits.length > 0 || children.some((c) => c.state === "running" || c.state === "queued");
+    const pace = busy ? (session === "running" ? 1000 : FRAME_MS) : 0;
+    if (pace === this.pace) return;
+    this.close();
+    this.pace = pace;
+    if (pace) this.timer = setInterval(() => this.tui?.requestRender(), pace).unref();
   }
 
   close(): void {
     clearInterval(this.timer);
     this.timer = undefined;
+    this.pace = 0;
   }
 }
 

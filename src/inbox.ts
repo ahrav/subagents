@@ -48,6 +48,11 @@ export class Inbox {
     return this.notices.size;
   }
 
+  /** What the session does: it runs, it is idle and a notice will wake it, or it is idle after an abort and notices wait for the user. */
+  get session(): "running" | "idle" | "held" {
+    return this.running ? "running" : this.held ? "held" : "idle";
+  }
+
   add(notice: Notice): void {
     this.notices.set(notice.id, notice);
     this.schedule();
