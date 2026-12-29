@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { baseName, chooseEffort, familyOf, findModel, firstModel, parseModelRequest, stepDown } from "../src/models.ts";
+
+const model = (provider, id, thinkingLevelMap) => ({ provider, id, reasoning: true, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) });
+const opus = model("amazon-bedrock", "global.anthropic.claude-opus-5-6", { xhigh: "xhigh", max: "max" });
+const opusUs = model("amazon-bedrock", "us.anthropic.claude-opus-5-6");
+const opusOld = model("amazon-bedrock", "global.anthropic.claude-opus-5-5");
+const opusRouter = model("openrouter", "anthropic/claude-opus-5.6");
+const astra = model("amazon-bedrock", "global.openai.gpt-6.2-astra", { xhigh: "xhigh" });
+const glm = model("amazon-bedrock", "global.zai.glm-5.3");
+const all = [opusUs, opusOld, opusRouter, opus, astra, glm];
+
+test("base names and families ignore the route", () => {
+  assert.equal(baseName(opus.id), "claude-opus-5-6");
+  assert.equal(baseName(astra.id), "gpt-6.2-astra");
+  assert.equal(baseName(opusRouter.id), "claude-opus-5.6");
+  assert.deepEqual([opus, astra, glm, model("x", "strange-1")].map(familyOf), ["anthropic", "openai", "zai", "strange-1"]);
+});
+
+test("a level suffix is split off, and any other colon stays", () => {
+  assert.deepEqual(parseModelRequest("a/b:high"), { text: "a/b", effort: "high" });
+  assert.deepEqual(parseModelRequest("a/b:free"), { text: "a/b:free" });
+});
+
+test("a model is found by full name, id, base name or part, on the caller's provider and the global route first", () => {
+  assert.equal(findModel(all, "amazon-bedrock/us.anthropic.claude-opus-5-6"), opusUs);
+  assert.equal(findModel(all, "claude-opus-5-6", "amazon-bedrock"), opus);
+  assert.equal(findModel(all, "claude-opus-5.6", "openrouter"), opusRouter);
+  assert.equal(findModel(all, "opus 5.6", "amazon-bedrock"), opus);
+  assert.equal(findModel(all, "astra"), astra);
+});
+
+test("a name that fits several models, or none, is an error that lists names", () => {
+  assert.throws(() => findModel(all, "opus"), /fits several: .*claude-opus-5-6/);
+  assert.throws(() => findModel(all, "gemini"), /unavailable here\. Available: .*glm-5\.3/);
+  assert.throws(() => findModel(all, ""), /unavailable/);
+});
+
+test("the first usable model outside the avoided families is taken", () => {
+  assert.equal(firstModel(all, ["gemini", "claude-opus-5-6", "astra"], "amazon-bedrock")?.model, opus);
+  assert.equal(firstModel(all, ["claude-opus-5-6", "astra:max"], undefined, new Set(["anthropic"]))?.model, astra);
+  assert.equal(firstModel(all, ["claude-opus-5-6"], undefined, new Set(["anthropic"])), undefined);
+});
+
+test("a level the model lacks is lowered and named", () => {
+  assert.deepEqual(chooseEffort(opus, "max"), { level: "max" });
+  assert.deepEqual(chooseEffort(astra, "max"), { level: "xhigh", asked: "max" });
+});
+
+test("stepping down goes one level at a time and stops at high", () => {
+  assert.equal(stepDown(opus, "max"), "xhigh");
+  assert.equal(stepDown(opus, "xhigh"), "high");
+  assert.equal(stepDown(opus, "high"), undefined);
+  assert.equal(stepDown(opus, "medium"), undefined);
+});

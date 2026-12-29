@@ -1,0 +1,288 @@
+import type { Usage } from "@earendil-works/pi-ai";
+import { type Exit, PiProcess } from "./process.ts";
+import { REPORT_KEY, addUsage, noUsage, parseReport } from "./protocol.ts";
+
+export type State = "queued" | "running" | "done" | "failed" | "stopped";
+
+export interface Launch {
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  stallMs: number;
+}
+
+/** How one pass ended. `text` is the child's last answer, partial when the pass failed. */
+export interface Outcome {
+  state: "done" | "failed" | "stopped";
+  text: string;
+  error?: string;
+}
+
+export interface Spent {
+  turns: number;
+  usage: Usage;
+}
+
+export interface Progress {
+  phase: "starting" | "model" | "tools" | "waiting";
+  /** The last tool call or the start of the last text. */
+  doing: string;
+  /** Steering messages the child has not read yet. */
+  unread: number;
+  effort?: string;
+}
+
+interface Part {
+  type?: string;
+  text?: string;
+  name?: string;
+  arguments?: Record<string, unknown>;
+}
+
+interface AssistantMessage {
+  role: string;
+  content?: Part[] | string;
+  stopReason?: string;
+  errorMessage?: string;
+  thinkingLevel?: string;
+  usage?: Usage;
+}
+
+const TYPE = /^\{"type":"([a-z_]+)"/;
+const ROLE = /^\{"type":"message_(start|end)","message":\{"role":"([A-Za-z]+)"/;
+/** pi writes the request's id ahead of the type. */
+const RESPONSE = /^\{("id":"[^"]*",)?"type":"response"/;
+const WANTED = new Set(["turn_start", "agent_settled", "auto_retry_start", "compaction_start", "compaction_end", "extension_ui_request"]);
+
+export function wantsLine(head: string): boolean {
+  if (RESPONSE.test(head)) return true;
+  const type = TYPE.exec(head)?.[1];
+  if (type === undefined) return false;
+  if (WANTED.has(type)) return true;
+  const message = ROLE.exec(head);
+  return message !== null && (message[2] === "assistant" || (message[2] === "user" && message[1] === "start"));
+}
+
+const partsOf = (message: AssistantMessage): Part[] => (typeof message.content === "string" ? [{ type: "text", text: message.content }] : (message.content ?? []));
+
+const textOf = (message: AssistantMessage): string =>
+  partsOf(message)
+    .filter((p) => p.type === "text")
+    .map((p) => p.text ?? "")
+    .join("\n")
+    .trim();
+
+/** A pass succeeds when its last assistant message stopped by itself and holds text. */
+export function judge(last: AssistantMessage | undefined, earlierText: string): Outcome {
+  const text = last ? textOf(last) : "";
+  if (last?.stopReason === "stop" && text) return { state: "done", text };
+  const partial = text || earlierText;
+  if (!last) return { state: "failed", text: partial, error: "it ended before the model answered" };
+  if (last.stopReason === "stop") return { state: "failed", text: partial, error: "its last message was empty" };
+  if (last.stopReason === "length") return { state: "failed", text: partial, error: "its last message was cut off at the output limit" };
+  return { state: "failed", text: partial, error: last.errorMessage ?? `it ended with ${last.stopReason ?? "no stop reason"}` };
+}
+
+const DIALOGS = new Set(["select", "confirm", "input", "editor"]);
+const WATCH_MS = 15_000;
+
+/**
+ * One pass of one child: from its process start to the moment the child has settled with nothing left that would wake it.
+ * `onEnd` runs once, after the process has gone.
+ */
+export class Pass {
+  readonly spent: Spent = { turns: 0, usage: noUsage() };
+  readonly progress: Progress = { phase: "starting", doing: "", unread: 0 };
+  private readonly process: PiProcess;
+  private readonly onChange: () => void;
+  private readonly onEnd: (outcome: Outcome) => void;
+  private readonly watch: NodeJS.Timeout;
+  private last: AssistantMessage | undefined;
+  private earlierText = "";
+  private outcome: Outcome | undefined;
+  /** Requests whose answer decides whether the child goes on after it settles. */
+  private open = 0;
+  private settled = false;
+  private pendingWork = 0;
+  private quietSince = Date.now();
+  private seenBytes = 0;
+
+  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void) {
+    this.onChange = onChange;
+    this.onEnd = onEnd;
+    this.process = new PiProcess({
+      args: launch.args,
+      cwd: launch.cwd,
+      env: launch.env,
+      wants: wantsLine,
+      onRecord: (record) => this.record(record),
+      onExit: (exit) => this.exit(exit),
+    });
+    this.watch = setInterval(() => this.checkStall(launch.stallMs), Math.min(WATCH_MS, launch.stallMs));
+    this.watch.unref();
+    void this.submit({ type: "prompt", message: prompt }).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
+  }
+
+  get pid(): number | undefined {
+    return this.process.pid;
+  }
+
+  /** Hands the child a message for its next step. Resolves false when the pass ended first. */
+  async steer(message: string): Promise<boolean> {
+    if (this.outcome) return false;
+    this.progress.unread += 1;
+    this.onChange();
+    try {
+      await this.submit({ type: "prompt", message, streamingBehavior: "steer" });
+      return true;
+    } catch {
+      this.progress.unread -= 1;
+      return false;
+    }
+  }
+
+  /** Cuts the child's current step short and gives it the message at once. */
+  async interrupt(message: string): Promise<boolean> {
+    if (this.outcome) return false;
+    this.open += 1;
+    try {
+      await this.process.request({ type: "abort" });
+      return await this.steer(message);
+    } catch {
+      return false;
+    } finally {
+      this.open -= 1;
+      this.maybeFinish();
+    }
+  }
+
+  stop(reason: string): void {
+    if (this.outcome) return;
+    this.outcome = { state: "stopped", text: this.last ? textOf(this.last) || this.earlierText : "", error: reason };
+    this.process.kill();
+  }
+
+  private async submit(command: Record<string, unknown>): Promise<void> {
+    this.open += 1;
+    let answered = false;
+    const close = (): void => {
+      answered = true;
+      this.open -= 1;
+      this.maybeFinish();
+    };
+    try {
+      await this.process.request(command, (data) => {
+        if ((data as { disposition?: string } | undefined)?.disposition === "started") this.settled = false;
+        close();
+      });
+    } catch (error) {
+      if (!answered) close();
+      throw error;
+    }
+  }
+
+  private fail(error: string): void {
+    if (this.outcome) return;
+    this.outcome = { state: "failed", text: this.last ? textOf(this.last) || this.earlierText : "", error };
+    this.process.kill();
+  }
+
+  private report(text: unknown): void {
+    const report = parseReport(text);
+    if (report?.type === "usage") addUsage(this.spent.usage, report.usage);
+    if (report?.type !== "pending") return;
+    this.pendingWork = report.count;
+    this.maybeFinish();
+  }
+
+  private record(record: Record<string, unknown>): void {
+    switch (record.type) {
+      case "message_start": {
+        const role = (record.message as AssistantMessage).role;
+        if (role === "assistant") {
+          this.settled = false;
+          this.enter("model");
+        } else if (this.progress.phase !== "starting" && this.progress.unread > 0) {
+          this.progress.unread -= 1;
+        }
+        break;
+      }
+      case "message_end":
+        this.answered(record.message as AssistantMessage);
+        break;
+      // The tools of the step before are through, and the model has the word from here on, also while it has sent nothing.
+      case "turn_start":
+        this.enter("model");
+        break;
+      case "auto_retry_start":
+        this.enter("model");
+        this.quietSince += Number(record.delayMs) || 0;
+        break;
+      case "compaction_start":
+        this.enter("model");
+        break;
+      case "compaction_end": {
+        addUsage(this.spent.usage, (record.result as { usage?: Usage } | undefined)?.usage);
+        break;
+      }
+      case "extension_ui_request":
+        if (DIALOGS.has(String(record.method))) this.process.write({ type: "extension_ui_response", id: record.id, cancelled: true });
+        else if (record.method === "setStatus" && record.statusKey === REPORT_KEY) this.report(record.statusText);
+        return;
+      case "agent_settled":
+        this.settled = true;
+        this.progress.phase = "waiting";
+        this.maybeFinish();
+        break;
+    }
+    this.onChange();
+  }
+
+  private enter(phase: Progress["phase"]): void {
+    this.progress.phase = phase;
+    this.quietSince = Date.now();
+    this.seenBytes = this.process.bytes;
+  }
+
+  private answered(message: AssistantMessage): void {
+    if (this.last) this.earlierText = textOf(this.last) || this.earlierText;
+    this.last = message;
+    this.spent.turns += 1;
+    addUsage(this.spent.usage, message.usage);
+    if (message.thinkingLevel) this.progress.effort = message.thinkingLevel;
+    const call = partsOf(message).findLast((p) => p.type === "toolCall");
+    if (call) {
+      const first = Object.values(call.arguments ?? {}).find((v) => typeof v === "string") ?? "";
+      this.progress.doing = `${call.name ?? "tool"} ${String(first)}`.replace(/\s+/g, " ").trim().slice(0, 120);
+      this.enter("tools");
+    } else {
+      this.progress.doing = textOf(message).replace(/\s+/g, " ").slice(0, 120);
+    }
+  }
+
+  private maybeFinish(): void {
+    if (this.outcome || !this.settled || this.open > 0 || this.pendingWork > 0) return;
+    this.outcome = judge(this.last, this.earlierText);
+    this.process.end();
+  }
+
+  private checkStall(stallMs: number): void {
+    if (this.outcome || (this.progress.phase !== "model" && this.progress.phase !== "starting")) return;
+    const { bytes } = this.process;
+    if (bytes !== this.seenBytes) {
+      this.seenBytes = bytes;
+      this.quietSince = Math.max(this.quietSince, Date.now());
+    } else if (Date.now() - this.quietSince > stallMs) {
+      this.fail(`its model sent nothing for ${Math.round(stallMs / 60_000)} minutes`);
+    }
+  }
+
+  private exit(exit: Exit): void {
+    clearInterval(this.watch);
+    if (!this.outcome) {
+      const how = exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`;
+      this.outcome = { state: "failed", text: this.last ? textOf(this.last) || this.earlierText : "", error: `its process ended with ${how}${exit.stderr ? `: ${exit.stderr.slice(-1500)}` : ""}` };
+    }
+    this.onEnd(this.outcome);
+  }
+}

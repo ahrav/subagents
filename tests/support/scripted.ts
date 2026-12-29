@@ -1,0 +1,78 @@
+// The provider `scripted` answers from a script inside the conversation. The last user or custom message that holds
+// `SCRIPT:<json>` sets the steps, and the count of assistant messages after it picks the step. Past the last step it says "DONE".
+// A step is { text?, tools?: [{ name, arguments }], delayMs?, error?, times?, stop?, hang? }. `times` limits `error` to the first requests of the process.
+// Each request is appended to SCRIPT_LOG.
+import * as fs from "node:fs";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+
+const zero = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+const textOf = (m: any): string => (typeof m.content === "string" ? m.content : (m.content ?? []).map((p: any) => p.text ?? "").join("\n"));
+
+function scriptIn(text: string): any[] | undefined {
+  const at = text.indexOf("SCRIPT:");
+  if (at === -1) return undefined;
+  const line = text.slice(at + 7).split("\n")[0]!;
+  return JSON.parse(line);
+}
+
+export default function (pi: any) {
+  let failures = 0;
+  const model = (id: string, reasoning = true) => ({ id, name: id, reasoning, input: ["text"], cost: zero(), contextWindow: 200_000, maxTokens: 8000, thinkingLevelMap: { xhigh: "xhigh" } });
+  pi.registerProvider("scripted", {
+    name: "scripted",
+    apiKey: "x",
+    baseUrl: "http://127.0.0.1:9",
+    api: "scripted",
+    models: [model("claude-one"), model("claude-two"), model("gpt-one"), model("plain")],
+    streamSimple(m: any, context: any, options: any) {
+      const stream = createAssistantMessageEventStream();
+      let steps: any[] = [];
+      let index = 0;
+      for (const message of context.messages) {
+        if (message.role === "assistant") index += 1;
+        else if (message.role === "user") {
+          const found = scriptIn(textOf(message));
+          if (found) [steps, index] = [found, 0];
+        }
+      }
+      const step = steps[index] ?? { text: "DONE" };
+      const last = context.messages.at(-1);
+      const system = context.messages.find((x: any) => x.role === "system");
+      if (process.env.SCRIPT_LOG) {
+        const entry = { at: Date.now(), pid: process.pid, depth: Number(process.env.PI_DEPUTIES_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
+        fs.appendFileSync(process.env.SCRIPT_LOG, `${JSON.stringify(entry)}\n`);
+      }
+      const message: any = { role: "assistant", content: [], api: "scripted", provider: "scripted", model: m.id, usage: { ...zero(), input: 10, output: 5, totalTokens: 15, cost: { ...zero(), total: 0.01 } }, stopReason: "stop", timestamp: Date.now() };
+      const fail = (reason: string, error?: string) => {
+        message.stopReason = reason;
+        if (error) message.errorMessage = error;
+        stream.push({ type: "error", reason, error: message } as any);
+      };
+      const run = () => {
+        if (options?.signal?.aborted) return fail("aborted");
+        if (step.error && failures++ < (step.times ?? Infinity)) return fail("error", step.error);
+        stream.push({ type: "start", partial: message });
+        if (step.text) {
+          const contentIndex = message.content.push({ type: "text", text: step.text }) - 1;
+          stream.push({ type: "text_start", contentIndex, partial: message });
+          stream.push({ type: "text_delta", contentIndex, delta: step.text, partial: message });
+          stream.push({ type: "text_end", contentIndex, content: step.text, partial: message });
+        }
+        for (const [n, tool] of (step.tools ?? []).entries()) {
+          const toolCall = { type: "toolCall", id: `call_${Date.now()}_${index}_${n}`, name: tool.name, arguments: tool.arguments };
+          const contentIndex = message.content.push(toolCall) - 1;
+          stream.push({ type: "toolcall_start", contentIndex, partial: message });
+          stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: message } as any);
+        }
+        message.stopReason = step.stop ?? (step.tools ? "toolUse" : "stop");
+        stream.push({ type: "done", reason: message.stopReason, message });
+      };
+      if (step.hang) options?.signal?.addEventListener("abort", () => fail("aborted"));
+      else {
+        const timer = setTimeout(run, step.delayMs ?? 1);
+        options?.signal?.addEventListener("abort", () => (clearTimeout(timer), fail("aborted")), { once: true });
+      }
+      return stream;
+    },
+  });
+}

@@ -1,0 +1,22 @@
+# AGENTS.md
+
+pi-deputies is a pi package in TypeScript for Node 22.19 and later. It gives a pi session subagents. Each subagent is
+a `pi --mode rpc` process of its own. `docs/design.md` lists the parts, the rules the code keeps, and the plan.
+
+- Preserve concurrent user edits. Work beside changes you did not make.
+- Node runs the sources by type stripping, so use erasable syntax only.
+- After a code change run `npm test` and `npm run typecheck`, and fix each failure before you report the change done.
+- After a change to a tool description, a parameter, or a file in `agents/`, run `npm run eval`. It calls real models and
+  costs money, so tell the user before you run it for them.
+- After a change to `process.ts`, `deputy.ts`, `manager.ts` or `inbox.ts`, run `npm run bench` and compare with the table
+  in `README.md`.
+- A test that starts pi goes through `tests/support/session.mjs`. That harness removes every credential, so a test runs
+  on the scripted provider alone.
+- Each rule in `docs/design.md` has a test. A new rule comes with one.
+- This repository is public. Keep host names, account numbers, internal URLs and the contents of private sessions out.
+- Rewrite or delete a comment the lint rejects. `git config --local core.hooksPath .githooks` turns the check on.
+
+## Writing
+
+Use plain, direct language. Lead with the claim or the action. State what the code does and the invariant it keeps.
+Comments explain invariants, ordering and failure modes that names do not show.

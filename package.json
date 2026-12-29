@@ -1,0 +1,33 @@
+{
+  "name": "pi-deputies",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Subagents for pi: one process per child, four roles, cross-family review, and waits that need no model.",
+  "keywords": ["pi-package", "pi", "pi-extension", "subagents", "orchestration"],
+  "license": "MIT",
+  "author": "Ahrav Dutta",
+  "repository": { "type": "git", "url": "git+https://github.com/ahrav/pi-deputies.git" },
+  "engines": { "node": ">=22.19" },
+  "pi": { "extensions": ["./src/index.ts"] },
+  "files": ["src", "agents", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "bench": "node evals/bench.mjs",
+    "eval": "node evals/run.mjs"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
+    "@earendil-works/pi-tui": "^1.12.0",
+    "@types/node": "^24",
+    "typebox": "*",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,117 @@
+import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+
+export type AnyModel = Model<Api>;
+export type Effort = ModelThinkingLevel;
+
+export const EFFORTS: readonly Effort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+export function isEffort(value: string): value is Effort {
+  return (EFFORTS as readonly string[]).includes(value);
+}
+
+export function refOf(model: AnyModel): string {
+  return `${model.provider}/${model.id}`;
+}
+
+/** Drops the routing prefix and the vendor segment: `global.openai.gpt-6.2-astra` becomes `gpt-6.2-astra`. */
+export function baseName(id: string): string {
+  return id
+    .toLowerCase()
+    .replace(/^(global|us|eu|apac|jp|au)\./, "")
+    .replace(/^@?[a-z0-9-]*\//, "")
+    .replace(/^(anthropic|openai|amazon|google|xai|x-ai|zai|z-ai|moonshotai|moonshot|deepseek|qwen|mistral|meta)[./]/, "");
+}
+
+const FAMILIES: ReadonlyArray<[RegExp, string]> = [
+  [/claude/, "anthropic"],
+  [/^(gpt|o\d|codex)/, "openai"],
+  [/gemini|gemma/, "google"],
+  [/grok/, "xai"],
+  [/glm/, "zai"],
+  [/kimi/, "moonshot"],
+  [/ergo|nova/, "amazon"],
+  [/deepseek/, "deepseek"],
+  [/qwen/, "qwen"],
+  [/mistral|codestral|devstral/, "mistral"],
+  [/llama/, "meta"],
+];
+
+/** Models trained by one lab share a family. An unrecognized model is a family of its own. */
+export function familyOf(model: Pick<AnyModel, "id">): string {
+  const name = baseName(model.id);
+  return FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? name;
+}
+
+export interface ModelRequest {
+  text: string;
+  effort?: Effort;
+}
+
+/** Splits `model:level`. A colon followed by anything else stays part of the model name. */
+export function parseModelRequest(text: string): ModelRequest {
+  const trimmed = text.trim();
+  const colon = trimmed.lastIndexOf(":");
+  const suffix = colon === -1 ? "" : trimmed.slice(colon + 1);
+  return isEffort(suffix) ? { text: trimmed.slice(0, colon), effort: suffix } : { text: trimmed };
+}
+
+const loose = (text: string): string => text.toLowerCase().replace(/[\s._]+/g, "-");
+
+/** Puts the caller's provider first, then `global.` routes, then the given order. */
+function preferred(models: AnyModel[], provider: string | undefined): AnyModel {
+  const rank = (m: AnyModel): number => (m.provider === provider ? 0 : 2) + (m.id.startsWith("global.") ? 0 : 1);
+  return models.reduce((best, m) => (rank(m) < rank(best) ? m : best));
+}
+
+/**
+ * Finds the one model `text` names among `usable`: by `provider/id`, by id, by base name, then by a part of the base name.
+ * Two routes to the same model count as one. A text that fits several models throws with their names.
+ */
+export function findModel(usable: readonly AnyModel[], text: string, provider?: string): AnyModel {
+  const exact = usable.filter((m) => refOf(m) === text || m.id === text);
+  if (exact.length) return preferred(exact, provider);
+  const wanted = loose(baseName(text.slice(text.indexOf("/") + 1)));
+  const named = usable.filter((m) => loose(baseName(m.id)) === wanted);
+  if (named.length) return preferred(named, provider);
+  const partial = wanted ? usable.filter((m) => loose(baseName(m.id)).includes(wanted)) : [];
+  const names = [...new Map(partial.map((m) => [loose(baseName(m.id)), baseName(m.id)])).values()];
+  if (names.length === 1) return preferred(partial, provider);
+  if (names.length > 1) throw new Error(`Model "${text}" fits several: ${names.join(", ")}. Name one.`);
+  const all = [...new Set(usable.map((m) => baseName(m.id)))].sort();
+  throw new Error(`Model "${text}" is unavailable here. Available: ${all.join(", ") || "none"}.`);
+}
+
+/** The first of `names` that is usable and whose family is outside `avoid`. */
+export function firstModel(usable: readonly AnyModel[], names: readonly string[], provider?: string, avoid: ReadonlySet<string> = new Set()): (ModelRequest & { model: AnyModel }) | undefined {
+  for (const name of names) {
+    const request = parseModelRequest(name);
+    let model: AnyModel;
+    try {
+      model = findModel(usable, request.text, provider);
+    } catch {
+      continue;
+    }
+    if (!avoid.has(familyOf(model))) return { ...request, model };
+  }
+  return undefined;
+}
+
+export interface EffortChoice {
+  level: Effort;
+  /** Set when the model lacks the level that was asked for. */
+  asked?: Effort;
+}
+
+export function chooseEffort(model: AnyModel, asked: Effort): EffortChoice {
+  const level = clampThinkingLevel(model, asked);
+  return level === asked ? { level } : { level, asked };
+}
+
+/** One level down at a rate limit, and no lower than `high`; a run asked for at `high` or below keeps its level. */
+export function stepDown(model: AnyModel, level: Effort): Effort | undefined {
+  const floor = EFFORTS.indexOf("high");
+  const levels = getSupportedThinkingLevels(model).filter((l) => EFFORTS.indexOf(l) >= floor);
+  const below = levels.filter((l) => EFFORTS.indexOf(l) < EFFORTS.indexOf(level));
+  return below.at(-1);
+}

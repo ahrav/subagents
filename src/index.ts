@@ -1,0 +1,244 @@
+import { StringEnum } from "@earendil-works/pi-ai";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { installLadder } from "./ladder.ts";
+import { type Child, Manager } from "./manager.ts";
+import { EFFORTS, type Effort } from "./models.ts";
+import { REPORT_KEY, depth } from "./protocol.ts";
+import { Waits } from "./waits.ts";
+
+/** Raised when a parked `Manager` of an older version cannot serve this one. */
+const PARKED_VERSION = 1;
+const PARKED = Symbol.for("pi-deputies.parked");
+const LOADED = Symbol.for("pi-deputies.loaded");
+
+interface Slots {
+  [PARKED]?: { version: number; manager: Manager } | undefined;
+  [LOADED]?: boolean;
+}
+const slots = globalThis as Slots;
+
+const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} });
+
+function agentText(manager: Manager): string {
+  const roles = [...manager.roles().roles.values()].map((r) => `- ${r.name}: ${r.description}`);
+  return [
+    "Start a subagent: a separate pi session that works on one brief and returns its last message. It sees the brief alone, so put in every fact, path and limit it needs, and what to report.",
+    "By default the call returns at once and the result arrives by itself as a message; go on with other work, or end your turn. Several calls in one message run side by side.",
+    "Set thinking by the task: max for review, verification, proofs, math, judging and a narrow research question; xhigh for building and broad research; high or lower for a quick lookup.",
+    "Subagents have few tools. Name the SKILL.md path in the brief when one should follow a skill. To only wait for a command or a time, use wait_for.",
+    "Roles:",
+    ...roles,
+  ].join("\n");
+}
+
+function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
+  pi.registerTool({
+    name: "Agent",
+    label: "Agent",
+    description: agentText(manager),
+    promptSnippet: "Start a subagent on a brief of its own",
+    exposure: "direct",
+    parameters: Type.Object({
+      description: Type.String({ description: "What it does, in 3 to 6 words" }),
+      prompt: Type.String({ description: "The whole brief" }),
+      subagent_type: Type.Optional(Type.String({ description: "Role name. Default: worker" })),
+      name: Type.Optional(Type.String({ description: "Name to reach it by later" })),
+      model: Type.Optional(Type.String({ description: "Model name; the role has a default" })),
+      thinking: Type.Optional(StringEnum(EFFORTS as Effort[], { description: "Effort level; the role has a default" })),
+      against: Type.Optional(Type.String({ description: "Name of the subagent whose work this one checks; it then runs on another model family" })),
+      run_in_background: Type.Optional(Type.Boolean({ description: "Default true. False waits and returns the result here" })),
+      resume: Type.Optional(Type.String({ description: "Name of a finished subagent to continue in its own session with this prompt" })),
+      cwd: Type.Optional(Type.String({ description: "Working directory. Default: yours" })),
+    }),
+    async execute(_id, params, signal) {
+      let child: Child;
+      let notes: string[] = [];
+      if (params.resume) {
+        child = manager.find(params.resume);
+        if (child.state === "running" || child.state === "queued") throw new Error(`${child.name} is still at work. Use steer_subagent.`);
+        manager.resume(child, params.prompt);
+      } else {
+        ({ child, notes } = manager.launch({
+          prompt: params.prompt,
+          label: params.description,
+          role: params.subagent_type ?? "worker",
+          ...(params.name === undefined ? {} : { name: params.name }),
+          ...(params.model === undefined ? {} : { model: params.model }),
+          ...(params.thinking === undefined ? {} : { thinking: params.thinking as string }),
+          ...(params.against === undefined ? {} : { against: params.against }),
+          ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
+        }));
+      }
+      if (params.run_in_background === false) {
+        await manager.wait(child, signal);
+        return text([...notes, manager.read(child)].join("\n"));
+      }
+      const how = child.state === "queued" ? "is in line behind other subagents" : "has started";
+      return text([`${child.name} ${how} (${child.role}, ${child.model}, ${child.effort}). Its result will arrive as a message.`, ...notes].join("\n"));
+    },
+  });
+
+  pi.registerTool({
+    name: "steer_subagent",
+    label: "Steer",
+    description: "Send a subagent a message. A running one reads it at its next step; a finished one goes on in its session with it. mode now: drop its current step and read at once. mode stop: end it; its session can still be continued.",
+    parameters: Type.Object({
+      agent_id: Type.String({ description: "Name of the subagent" }),
+      message: Type.String({ description: "The message, or the reason for a stop" }),
+      mode: Type.Optional(StringEnum(["next", "now", "stop"], { description: "Default next" })),
+    }),
+    async execute(_id, params) {
+      const child = manager.find(params.agent_id);
+      if (params.mode !== "stop") return text(await manager.steer(child, params.message, params.mode === "now"));
+      if (child.state !== "running" && child.state !== "queued") return text(`${child.name} was not at work.`);
+      await manager.stop(child, params.message);
+      return text(manager.read(child));
+    },
+  });
+
+  pi.registerTool({
+    name: "get_subagent_result",
+    label: "Result",
+    description: "Look at a subagent: what it is doing now, or its result. Without agent_id, list all. Results arrive by themselves, so use this to check progress, to read a result again, or with wait when nothing else can be done.",
+    parameters: Type.Object({
+      agent_id: Type.Optional(Type.String({ description: "Name of the subagent" })),
+      wait: Type.Optional(Type.Boolean({ description: "Wait until it ends" })),
+    }),
+    async execute(_id, params, signal) {
+      if (params.agent_id === undefined) return text(manager.list().slice(-40).map(line).join("\n") || "No subagent has been started.");
+      const child = manager.find(params.agent_id);
+      if (params.wait) await manager.wait(child, signal);
+      return text(manager.read(child));
+    },
+  });
+}
+
+function line(child: Child): string {
+  const minutes = ((child.endedAt ?? Date.now()) - child.startedAt) / 60_000;
+  const doing = child.pass?.progress.doing;
+  return `${child.name}: ${child.state}, ${minutes.toFixed(1)} min, ${child.role}, ${child.model.replace(/^.*[/.](?=claude|gpt)/, "")} ${child.effort}. ${child.label}${doing ? `. Now: ${doing}` : ""}`;
+}
+
+function registerWait(pi: ExtensionAPI, waits: Waits): void {
+  pi.registerTool({
+    name: "wait_for",
+    label: "Wait",
+    description:
+      "Run a shell command without a model and be woken when it ends, with its output. The call returns at once; end your turn or go on. Use it for a long build, a timer (sleep 1800), or a check: with every, the command runs again every so many seconds until it succeeds (exit code 0) or, with until change, until its output differs from the first run.",
+    promptSnippet: "Wake up when a command ends, succeeds, or changes its output",
+    parameters: Type.Object({
+      command: Type.Optional(Type.String({ description: "Shell command" })),
+      label: Type.Optional(Type.String({ description: "What you wait for, in a few words" })),
+      every: Type.Optional(Type.Number({ description: "Seconds between runs, at least 5", minimum: 1 })),
+      until: Type.Optional(StringEnum(["success", "change"], { description: "With every. Default success" })),
+      minutes: Type.Optional(Type.Number({ description: "Wake after this long even if nothing happened", exclusiveMinimum: 0 })),
+      cancel: Type.Optional(Type.String({ description: "Id of a wait to cancel, in place of command" })),
+    }),
+    async execute(_id, params, _signal, _update, ctx) {
+      if (params.cancel) return text(waits.cancel(params.cancel) ? `${params.cancel} is cancelled.` : `${params.cancel} is not running. Running: ${waits.list().join("; ") || "none"}.`);
+      if (!params.command) return text(waits.list().join("\n") || "Nothing is being waited for.");
+      const id = waits.start(
+        {
+          command: params.command,
+          label: params.label ?? params.command.slice(0, 60),
+          ...(params.every === undefined ? {} : { every: params.every }),
+          ...(params.until === undefined ? {} : { until: params.until as "success" | "change" }),
+          ...(params.minutes === undefined ? {} : { minutes: params.minutes }),
+        },
+        ctx,
+      );
+      return text(`${id} is running. You will be woken.`);
+    },
+  });
+}
+
+export default function deputies(pi: ExtensionAPI): void {
+  const level = depth();
+  // A child gets this file by `-e` and may find it a second time as an installed package.
+  if (level > 0) {
+    if (slots[LOADED]) return;
+    slots[LOADED] = true;
+    installLadder(pi);
+  }
+  const parked = slots[PARKED];
+  slots[PARKED] = undefined;
+  const manager = parked?.version === PARKED_VERSION ? parked.manager : new Manager(getAgentDir());
+  if (parked && parked.manager !== manager) void parked.manager.close();
+  let ui: ExtensionContext["ui"] | undefined;
+  let reported = 0;
+  let shown: string | undefined;
+  let waits: Waits;
+
+  const pending = (): number => manager.activeCount + waits.size + manager.inbox.size;
+  const show = (): void => {
+    if (level > 0) {
+      // A child that still waits must say so before it settles. A lower count waits for the end of a turn, when the run it caused is on the parent's record.
+      if (pending() > reported) report();
+      return;
+    }
+    const parts = [manager.activeCount && `${manager.activeCount} subagent${manager.activeCount === 1 ? "" : "s"}`, waits.size && `${waits.size} wait${waits.size === 1 ? "" : "s"}`].filter(Boolean);
+    const status = parts.length ? parts.join(", ") : undefined;
+    if (status !== shown) ui?.setStatus("deputies", (shown = status));
+  };
+  const report = (): void => {
+    const count = pending();
+    if (level === 0 || count === reported) return;
+    reported = count;
+    ui?.setStatus(REPORT_KEY, JSON.stringify({ type: "pending", count }));
+  };
+  waits = new Waits(manager.inbox, show);
+
+  if (level < manager.config.maxDepth) registerAgentTools(pi, manager);
+  registerWait(pi, waits);
+
+  pi.on("session_start", (event, ctx) => {
+    ui = ctx.ui;
+    manager.bind(pi, ctx);
+    manager.onChange = show;
+    if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));
+    manager.restore(ctx);
+    if (level === 0 && event.reason !== "reload" && manager.problems.length && ctx.hasUI) ctx.ui.notify(`pi-deputies:\n${manager.problems.join("\n")}`, "warning");
+    show();
+  });
+  pi.on("session_shutdown", async (event) => {
+    manager.onChange = () => {};
+    if (event.reason === "reload") {
+      waits.close("the extensions were reloaded");
+      manager.unbind();
+      slots[PARKED] = { version: PARKED_VERSION, manager };
+      return;
+    }
+    waits.close();
+    await manager.close();
+    manager.unbind();
+  });
+
+  const { inbox } = manager;
+  pi.on("input", (event) => {
+    if (event.source !== "extension") inbox.userSpoke();
+  });
+  pi.on("before_agent_start", (event) => {
+    if (event.messageType !== "user") return undefined;
+    inbox.userSpoke();
+    const message = inbox.take();
+    return message && { message };
+  });
+  pi.on("agent_start", () => inbox.started());
+  pi.on("turn_end", (event) => {
+    report();
+    if ((event.message as { stopReason?: string }).stopReason !== "toolUse") return undefined;
+    const message = inbox.take();
+    return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }] };
+  });
+  pi.on("agent_before_settle", async (event, ctx) => {
+    // A print run ends its process when it settles, so it stays until its children and waits are through.
+    if (ctx.mode === "print" || ctx.mode === "json") while (inbox.size === 0 && manager.activeCount + waits.size > 0) await new Promise((resolve) => setTimeout(resolve, 100));
+    const message = inbox.take();
+    return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }], continue: true };
+  });
+  pi.on("agent_settled", (event) => {
+    inbox.settled(event.aborted);
+    report();
+  });
+}

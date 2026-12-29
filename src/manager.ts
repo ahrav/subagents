@@ -1,0 +1,441 @@
+import { randomBytes } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Usage } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type Config, loadConfig } from "./config.ts";
+import { type Outcome, Pass, type Spent, type State } from "./deputy.ts";
+import { Inbox } from "./inbox.ts";
+import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
+import { DEPTH_ENV, addUsage, depth, noUsage } from "./protocol.ts";
+import { type Role, loadRoles } from "./roles.ts";
+import { planTools } from "./tools.ts";
+
+const ENTRY = "deputies";
+const RESULT_CHARS = 10_000;
+const QUIT_WAIT_MS = 3000;
+const SELF = fileURLToPath(new URL("./index.ts", import.meta.url));
+
+/** What the session file keeps about a child, enough to resume it later. */
+export interface Saved {
+  id: string;
+  name: string;
+  label: string;
+  role: string;
+  model: string;
+  effort: Effort;
+  cwd: string;
+  /** Directory of the child's session file. */
+  dir: string;
+  state: State;
+  passes: number;
+  startedAt: number;
+  endedAt?: number;
+  error?: string;
+  spent: Spent;
+}
+
+export interface Child extends Saved {
+  pass?: Pass;
+  /** The answer of the last pass, while this process remembers it. */
+  text?: string;
+  /** The brief of a queued child, or messages that arrived before its next pass. */
+  waiting: string[];
+  /** Resolves when the current pass ends. */
+  ended?: Promise<void>;
+  resolveEnded?: () => void;
+  /** Calls that are waiting for this pass and will return its result. */
+  watchers: number;
+}
+
+export interface LaunchRequest {
+  prompt: string;
+  label: string;
+  role: string;
+  name?: string;
+  model?: string;
+  thinking?: string;
+  cwd?: string;
+  against?: string;
+}
+
+export interface Launched {
+  child: Child;
+  notes: string[];
+}
+
+const saved = (c: Child): Saved => {
+  const { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, endedAt, error, spent } = c;
+  return { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), spent };
+};
+
+const active = (c: Child): boolean => c.state === "queued" || c.state === "running";
+
+/** Keeps the head and the tail of a long answer and says where the whole of it is. */
+export function shorten(text: string, chars: number, where: string): string {
+  if (text.length <= chars) return text;
+  const head = Math.floor(chars * 0.7);
+  return `${text.slice(0, head)}\n[... ${text.length - chars} characters left out; ${where} ...]\n${text.slice(text.length - (chars - head))}`;
+}
+
+/** Owns every child of one session, across `/reload`. `bind` gives it the live extension API; nothing else of it holds one. */
+export class Manager {
+  readonly inbox = new Inbox();
+  readonly depth = depth();
+  config: Config;
+  problems: string[] = [];
+  onChange: () => void = () => {};
+  onUsage: (usage: Usage) => void = () => {};
+  private readonly children = new Map<string, Child>();
+  private readonly byName = new Map<string, string>();
+  private readonly agentDir: string;
+  private pi: ExtensionAPI | undefined;
+  private ctx: ExtensionContext | undefined;
+
+  constructor(agentDir: string) {
+    this.agentDir = agentDir;
+    const { config, problems } = loadConfig(agentDir);
+    this.config = config;
+    this.problems = problems;
+  }
+
+  bind(pi: ExtensionAPI, ctx: ExtensionContext): void {
+    this.pi = pi;
+    this.ctx = ctx;
+    const { config, problems } = loadConfig(this.agentDir);
+    this.config = config;
+    this.problems = [...problems, ...this.roles().problems];
+    this.inbox.bind(pi, ctx);
+  }
+
+  unbind(): void {
+    this.pi = undefined;
+    this.ctx = undefined;
+    this.onChange = () => {};
+    this.onUsage = () => {};
+    this.inbox.unbind();
+  }
+
+  /** Reads the children this session's branch knows about. One that was running when its parent ended shows as stopped. */
+  restore(ctx: ExtensionContext): void {
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== "custom" || entry.customType !== ENTRY) continue;
+      const data = entry.data as Saved;
+      if (this.children.get(data.id)?.pass) continue;
+      const child: Child = { ...data, waiting: [], watchers: 0 };
+      if (active(child)) {
+        child.state = "stopped";
+        child.error = "the main session ended";
+      }
+      this.keep(child);
+    }
+  }
+
+  roles(): { roles: Map<string, Role>; problems: string[] } {
+    const { ctx } = this;
+    return loadRoles(this.agentDir, ctx?.cwd ?? process.cwd(), ctx?.isProjectTrusted() ?? false);
+  }
+
+  list(): Child[] {
+    return [...this.children.values()];
+  }
+
+  get activeCount(): number {
+    return this.list().filter(active).length;
+  }
+
+  find(nameOrId: string): Child {
+    const child = this.children.get(this.byName.get(nameOrId) ?? nameOrId);
+    if (child) return child;
+    const names = this.list().map((c) => c.name);
+    throw new Error(`No subagent is called "${nameOrId}". ${names.length ? `There are: ${names.slice(-20).join(", ")}.` : "None has been started."}`);
+  }
+
+  launch(request: LaunchRequest): Launched {
+    const { pi, ctx } = this.live();
+    const role = this.role(request.role);
+    const { model, effort, notes } = this.choose(request, role, ctx);
+    const id = `${(request.name ?? role.name).replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent"}-${randomBytes(3).toString("hex")}`;
+    const name = request.name?.trim() || this.freeName(role.name);
+    const holder = this.byName.get(name);
+    if (holder && active(this.children.get(holder)!)) throw new Error(`"${name}" is still at work. Send it a message with steer_subagent, or give the new subagent another name.`);
+    const cwd = path.resolve(ctx.cwd, request.cwd ?? ".");
+    if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`cwd ${cwd} is not a directory.`);
+    const { missing } = planTools(role, pi);
+    if (missing.length) notes.push(`This session lacks ${missing.join(", ")}, so it runs without.`);
+    const parentFile = ctx.sessionManager.getSessionFile();
+    const dir = parentFile ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : path.join(os.tmpdir(), `pi-deputies-${process.pid}`);
+    const child: Child = {
+      id,
+      name,
+      label: request.label,
+      role: role.name,
+      model: refOf(model),
+      effort,
+      cwd,
+      dir,
+      state: "queued",
+      passes: 0,
+      startedAt: Date.now(),
+      spent: { turns: 0, usage: noUsage() },
+      waiting: [request.prompt],
+      watchers: 0,
+    };
+    this.keep(child);
+    this.enqueue(child);
+    return { child, notes };
+  }
+
+  /** Gives a child that is not at work a new pass in its own session. */
+  resume(child: Child, message: string): void {
+    this.role(child.role);
+    child.waiting.push(message);
+    this.enqueue(child);
+  }
+
+  /** Delivers a message by whatever way the child's state allows, and says which it was. */
+  async steer(child: Child, message: string, now: boolean): Promise<string> {
+    if (child.state === "queued") {
+      child.waiting.push(message);
+      return `${child.name} has not started yet. The message is added to its brief.`;
+    }
+    if (child.pass) {
+      const taken = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
+      if (taken) return now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.`;
+      await child.ended;
+    }
+    this.resume(child, message);
+    return `${child.name} had finished. It goes on in its session with the message, and its result will arrive as a message.`;
+  }
+
+  async stop(child: Child, reason: string): Promise<void> {
+    if (child.state === "queued") {
+      child.waiting = [];
+      this.end(child, { state: "stopped", text: "", error: reason });
+      return;
+    }
+    child.watchers += 1;
+    child.pass?.stop(reason);
+    await child.ended;
+    child.watchers -= 1;
+  }
+
+  /** Waits for the current pass and takes its result, so no notice follows. An abort ends the wait and leaves the child running. */
+  async wait(child: Child, signal: AbortSignal | undefined): Promise<void> {
+    if (!active(child)) return;
+    child.watchers += 1;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const stop = (): void => reject(new Error(`The wait was cut short. ${child.name} is still at work.`));
+        if (signal?.aborted) return stop();
+        signal?.addEventListener("abort", stop, { once: true });
+        void child.ended?.then(() => {
+          signal?.removeEventListener("abort", stop);
+          resolve();
+        });
+      });
+    } finally {
+      child.watchers -= 1;
+    }
+  }
+
+  /** Describes a child with its answer in at most about `chars` characters, and withdraws its pending notice. */
+  read(child: Child, chars = RESULT_CHARS): string {
+    this.inbox.withdraw(child.id);
+    return this.render(child, chars);
+  }
+
+  file(child: Child): string | undefined {
+    try {
+      const name = fs.readdirSync(child.dir).find((n) => n.endsWith(`_${child.id}.jsonl`));
+      return name && path.join(child.dir, name);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Ends every child and waits until each has gone or the time for it is up. */
+  async close(): Promise<void> {
+    const running = this.list().filter(active);
+    for (const child of running) child.watchers += 1;
+    const gone = Promise.all(running.map((c) => this.stop(c, "the main session ended")));
+    await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, QUIT_WAIT_MS))]);
+  }
+
+  private render(child: Child, chars: number): string {
+    const minutes = ((child.endedAt ?? Date.now()) - child.startedAt) / 60_000;
+    const facts = [`role="${child.role}"`, `model="${child.model}"`, `effort="${child.pass?.progress.effort ?? child.effort}"`, `minutes="${minutes.toFixed(1)}"`, `turns="${child.spent.turns}"`];
+    const lines = [`<subagent name="${child.name}" state="${child.state}" ${facts.join(" ")}>`];
+    if (child.pass) {
+      const { phase, doing, unread } = child.pass.progress;
+      lines.push(`At work: ${phase}${doing ? `, ${doing}` : ""}.${unread ? ` ${unread} message(s) not read yet.` : ""}`);
+    }
+    if (child.state === "failed" || child.state === "stopped") lines.push(`It ${child.state === "failed" ? "failed" : "was stopped"}: ${child.error ?? "no reason recorded"}. A message to it continues its session.`);
+    const text = active(child) ? "" : (child.text ?? this.lastText(child));
+    const file = this.file(child);
+    if (text) lines.push(child.state === "done" ? "" : "Its last words:", shorten(text, chars, `whole answer at the end of ${file ?? "its session"}`));
+    if (child.state !== "done" && file) lines.push(`Session: ${file}`);
+    lines.push("</subagent>");
+    return lines.filter((l, i) => l || i > 1).join("\n");
+  }
+
+  /** The last assistant text in the child's session file, for a child that ended before this process started. */
+  private lastText(child: Child): string {
+    const file = this.file(child);
+    if (!file) return "";
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    for (const line of lines.reverse()) {
+      if (!line.includes('"role":"assistant"')) continue;
+      try {
+        const { message } = JSON.parse(line) as { message?: { role?: string; content?: Array<{ type: string; text?: string }> } };
+        const text = message?.role === "assistant" ? (message.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n").trim() : "";
+        if (text) return text;
+      } catch {}
+    }
+    return "";
+  }
+
+  private live(): { pi: ExtensionAPI; ctx: ExtensionContext } {
+    const { pi, ctx } = this;
+    if (!pi || !ctx) throw new Error("The session is reloading. Try again.");
+    return { pi, ctx };
+  }
+
+  private role(name: string): Role {
+    const { roles } = this.roles();
+    const role = roles.get(name);
+    if (!role) throw new Error(`No role is called "${name}". Roles: ${[...roles.keys()].join(", ")}.`);
+    return role;
+  }
+
+  private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext): { model: AnyModel; effort: Effort; notes: string[] } {
+    const notes: string[] = [];
+    const usable = ctx.scopedModels.length ? ctx.scopedModels.map((s) => s.model as AnyModel) : (ctx.modelRegistry.getAvailable() as AnyModel[]);
+    const own = this.config.roles[role.name];
+    const provider = ctx.model?.provider;
+    const author = request.against ? this.find(request.against) : undefined;
+    const authorFamily = author ? familyOf({ id: author.model.slice(author.model.indexOf("/") + 1) }) : role.family === "other" && ctx.model ? familyOf(ctx.model) : undefined;
+    let model: AnyModel | undefined;
+    let suffix: Effort | undefined;
+    if (request.model) {
+      const asked = parseModelRequest(request.model);
+      model = findModel(usable, asked.text, provider);
+      suffix = asked.effort;
+      if (authorFamily && familyOf(model) === authorFamily) notes.push(`It runs on the author's own family, ${authorFamily}, as asked.`);
+    } else {
+      const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
+      const found = firstModel(usable, names, provider, new Set(authorFamily ? [authorFamily] : []));
+      if (found) ({ model, effort: suffix } = found);
+      else if (authorFamily) {
+        model = usable.find((m) => familyOf(m) !== authorFamily);
+        if (!model && author) throw new Error(`No model outside the family ${authorFamily} is usable here.`);
+      }
+      if (!model) {
+        model = ctx.model as AnyModel | undefined;
+        if (!model) throw new Error("No model is selected.");
+        if (names.length) notes.push(`None of the role's models is usable here, so it runs on this session's model.`);
+      }
+    }
+    if (request.thinking && !isEffort(request.thinking)) throw new Error(`thinking "${request.thinking}" is not a level.`);
+    const configured = own?.thinking && isEffort(own.thinking) ? own.thinking : undefined;
+    const asked = (request.thinking as Effort | undefined) ?? suffix ?? configured ?? role.thinking ?? (ctx.thinkingLevel as Effort | undefined) ?? "medium";
+    const { level, asked: lowered } = chooseEffort(model, asked);
+    if (lowered) notes.push(`${model.id} has no level ${lowered}; it runs at ${level}.`);
+    return { model, effort: level, notes };
+  }
+
+  private freeName(role: string): string {
+    let n = 1;
+    while (this.byName.has(`${role}-${n}`)) n += 1;
+    return `${role}-${n}`;
+  }
+
+  private keep(child: Child): void {
+    this.children.set(child.id, child);
+    this.byName.set(child.name, child.id);
+  }
+
+  private enqueue(child: Child): void {
+    this.inbox.withdraw(child.id);
+    child.state = "queued";
+    child.ended = new Promise((resolve) => (child.resolveEnded = resolve));
+    delete child.error;
+    delete child.endedAt;
+    this.pump();
+    this.changed();
+  }
+
+  private pump(): void {
+    for (const child of this.children.values()) {
+      if (this.list().filter((c) => c.state === "running").length >= this.config.maxRunning) return;
+      if (child.state === "queued" && this.pi) this.start(child);
+    }
+  }
+
+  private start(child: Child): void {
+    const { pi, ctx } = this.live();
+    const prompt = child.waiting.join("\n\n");
+    child.waiting = [];
+    child.state = "running";
+    child.passes += 1;
+    child.startedAt = Date.now();
+    delete child.text;
+    this.save(child);
+    try {
+      fs.mkdirSync(child.dir, { recursive: true });
+      child.pass = new Pass(this.launchOf(child, pi, ctx), prompt, () => this.changed(), (outcome) => this.end(child, outcome));
+    } catch (error) {
+      queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
+    }
+  }
+
+  private launchOf(child: Child, pi: ExtensionAPI, ctx: ExtensionContext): ConstructorParameters<typeof Pass>[0] {
+    const role = this.role(child.role);
+    const plan = planTools(role, pi);
+    const args = ["--mode", "rpc", "--session-dir", child.dir, "--session-id", child.id, "--name", child.label || child.name, "--model", child.model, "--thinking", child.effort];
+    const extensions = this.config.extensions === "all" ? [SELF] : [...new Set([SELF, ...this.config.extensions, ...plan.extensions])];
+    if (this.config.extensions !== "all") args.push("--no-extensions");
+    for (const file of extensions) args.push("-e", file);
+    if (plan.tools) args.push(...(plan.tools.length ? ["--tools", plan.tools.join(",")] : ["--no-tools"]));
+    if (role.skills !== "all") args.push("--no-skills");
+    for (const file of plan.skills) args.push("--skill", file);
+    if (!role.projectContext) args.push("--no-context-files");
+    if (role.prompt) args.push(role.promptMode === "replace" ? "--system-prompt" : "--append-system-prompt", role.prompt);
+    const inside = path.relative(ctx.cwd, child.cwd);
+    if (ctx.isProjectTrusted() && !inside.startsWith("..") && !path.isAbsolute(inside)) args.push("--approve");
+    // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
+    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    return { args, cwd: child.cwd, env, stallMs: this.config.stallMinutes * 60_000 };
+  }
+
+  private end(child: Child, outcome: Outcome): void {
+    const { pass } = child;
+    delete child.pass;
+    child.state = outcome.state;
+    child.text = outcome.text;
+    child.endedAt = Date.now();
+    if (outcome.error) child.error = outcome.error;
+    if (pass) {
+      child.spent.turns += pass.spent.turns;
+      addUsage(child.spent.usage, pass.spent.usage);
+      const slash = child.model.indexOf("/");
+      this.onUsage(pass.spent.usage);
+      if (pass.spent.turns) this.pi?.appendUsage({ kind: "subagent", provider: child.model.slice(0, slash), model: child.model.slice(slash + 1), usage: pass.spent.usage, note: child.name });
+    }
+    this.save(child);
+    if (child.watchers === 0) this.inbox.add({ id: child.id, render: (chars) => this.render(child, chars) });
+    child.resolveEnded?.();
+    this.pump();
+    this.changed();
+  }
+
+  private save(child: Child): void {
+    this.pi?.appendEntry(ENTRY, saved(child));
+  }
+
+  private changed(): void {
+    this.onChange();
+  }
+}

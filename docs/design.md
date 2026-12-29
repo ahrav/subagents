@@ -1,0 +1,61 @@
+# Design
+
+pi-deputies lets a pi session hand work to child agents. Each child is its own
+`pi` process with a saved session.
+
+## What the evidence asked for
+
+The design follows a review of how subagent tools were used across a large set of real pi sessions.
+
+| Finding | Design choice |
+|---|---|
+| Four launches in five start one child, in the background | One `Agent` call starts one child. Several calls in one message start several |
+| A quarter of all children ran one shell command, so that their parent would wake later | `wait_for` runs a command without a model and wakes the parent |
+| Steering is the second most used action | `steer_subagent` takes a name. A finished child starts a new pass with the message |
+| Children use `bash`, `read`, `write` and `edit`, and little else | A child gets the tools its role lists, and only the extensions those tools come from |
+| Pinned agent files silently replaced the requested model | The call wins. A model that cannot run fails the launch |
+| Result previews were cut at 500 characters, so nearly every result cost a second call | Results arrive whole up to 10,000 characters |
+| Runs last 15 to 90 minutes | Children keep running across `/reload` |
+
+## Parts
+
+| File | Role |
+|---|---|
+| `index.ts` | Entry, in the main session and in each child: tools and session events |
+| `config.ts` | `deputies.json`: reading and validation |
+| `roles.ts` | Role files: packaged, user, project |
+| `models.ts` | Model lookup, families, effort levels |
+| `manager.ts` | Launch, queue, stop, resume, records |
+| `deputy.ts` | One pass of one child: steering, progress, verdict |
+| `tools.ts` | Which extensions and tool names a role needs in a child |
+| `protocol.ts` | What a child reports to its parent |
+| `process.ts` | The `pi --mode rpc` process |
+| `inbox.ts` | When finished work reaches the parent |
+| `waits.ts` | `wait_for` |
+| `ladder.ts` | In a child: steps effort down at rate limits |
+| `jsonl.ts`, `proctree.ts` | Stream reader; process tree termination |
+
+## Rules the code keeps
+
+1. A pass succeeds only when its last assistant message stopped normally and
+   holds text. Anything else is a failure that carries the partial text.
+2. A child runs on the model and effort its launch receipt names. A level the
+   model lacks is lowered, and the receipt says so.
+3. One child's failure leaves its siblings running.
+4. A finished pass reaches the parent once: by its notice, or by
+   `get_subagent_result`, or as a foreground result.
+5. After the user presses Escape, results wait for the user's next message.
+6. A queued steer is either delivered, or starts the next pass.
+7. When the parent process ends, its children end. Their sessions can be resumed.
+8. Commands of `wait_for` pass through the same `tool_call` guards as `bash`.
+
+## Plan
+
+Each slice lands with its tests.
+
+1. Core: launch, results, steering, resume, stop, queue, records, reload.
+2. `wait_for`.
+3. Families: `against` and `family: other` are in. Pairs and one challenge round follow.
+4. Evals: tool adherence, launch cost, scout models, decision models.
+5. Widget and `/deputies`.
+6. Standing roles, after a trial.

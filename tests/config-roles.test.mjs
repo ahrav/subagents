@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DEFAULTS, parseConfig } from "../src/config.ts";
+import { judge, wantsLine } from "../src/deputy.ts";
+import { shareOf } from "../src/inbox.ts";
+import { shorten } from "../src/manager.ts";
+import { parseRole } from "../src/roles.ts";
+import { planTools } from "../src/tools.ts";
+
+test("a wrong or unknown setting keeps the default and is named", () => {
+  const { config, problems } = parseConfig(JSON.stringify({ maxRunning: 0, extensions: ["a"], timeout: 5, stallMinutes: 3 }), "f");
+  assert.deepEqual(config, { ...DEFAULTS, extensions: ["a"], stallMinutes: 3 });
+  assert.deepEqual(problems, ['f: "maxRunning" must be a whole number from 1', 'f: unknown key "timeout"']);
+  assert.equal(parseConfig("{", "f").problems.length, 1);
+});
+
+test("a role file keeps its models, level, tools and prompt", () => {
+  const role = parseRole("---\nname: r\ndescription: d\nmodel: a/b:high, c\nthinking: max\nfamily: other\ntools: read, mcp:s/t\nprompt_mode: replace\n---\nBody", "r.md");
+  assert.deepEqual([role.models, role.thinking, role.family, role.tools, role.promptMode, role.prompt], [["a/b:high", "c"], "max", "other", ["read", "mcp:s/t"], "replace", "Body"]);
+  assert.throws(() => parseRole("---\nname: r\n---\n", "r.md"), /needs a description/);
+  assert.throws(() => parseRole("---\ndescription: d\nthinking: huge\n---\n", "r.md"), /not a level/);
+});
+
+const host = (tools, skills = []) => ({ getAllTools: () => Object.entries(tools).map(([name, path]) => ({ name, sourceInfo: { path } })), getCommands: () => skills.map(([name, path]) => ({ name: `skill:${name}`, source: "skill", sourceInfo: { path } })) });
+const role = (tools, skills = []) => ({ tools, skills });
+
+test("tools bring the extension that provides them; unknown ones are named", () => {
+  const plan = planTools(role(["read", "web", "gone", "wait_for"], ["s", "t"]), host({ read: "/override.ts", web: "/web.ts" }, [["s", "/s/SKILL.md"]]));
+  assert.deepEqual([plan.tools, plan.extensions, plan.missing, plan.skills], [["read", "web", "wait_for"], ["/web.ts"], ["gone", "skill t"], ["/s/SKILL.md"]]);
+});
+
+test("an MCP tool brings the adapter, and only that tool is registered", () => {
+  const plan = planTools(role(["mcp:my-srv/Look", "mcp:other"]), host({ mcp: "/adapter.ts" }));
+  assert.deepEqual(plan.extensions, ["/adapter.ts"]);
+  assert.equal(plan.env.MCP_DIRECT_TOOLS, "my-srv/Look,other");
+  assert.ok(plan.tools.every((t) => t.endsWith("Look") || /other/.test(t)));
+  assert.deepEqual(planTools(role(["mcp:my-srv"]), host({})).missing, ["mcp:my-srv"]);
+});
+
+const said = (text, stopReason, more = {}) => ({ role: "assistant", content: [{ type: "text", text }], stopReason, ...more });
+
+test("only a last message that stopped by itself and holds text is a success", () => {
+  assert.deepEqual(judge(said(" ok ", "stop"), ""), { state: "done", text: "ok" });
+  assert.deepEqual(judge(said("", "stop"), "before"), { state: "failed", text: "before", error: "its last message was empty" });
+  assert.equal(judge(said("part", "length"), "").state, "failed");
+  assert.equal(judge(said("", "error", { errorMessage: "boom" }), "x").error, "boom");
+  assert.equal(judge(undefined, "").state, "failed");
+});
+
+test("only the records a pass uses are parsed", () => {
+  const yes = ['{"type":"agent_settled","aborted":false}', '{"id":"d1","type":"response","command":"prompt"', '{"type":"message_end","message":{"role":"assistant"', '{"type":"message_start","message":{"role":"user"', '{"type":"turn_start"}'];
+  const no = ['{"type":"message_update","usage"', '{"type":"message_end","message":{"role":"toolResult"', '{"type":"tool_execution_end"', '{"type":"agent_end"', "noise"];
+  assert.deepEqual(yes.filter((l) => !wantsLine(l)), []);
+  assert.deepEqual(no.filter(wantsLine), []);
+});
+
+test("long answers keep head and tail, and notices share the free context", () => {
+  const short = shorten("a".repeat(700) + "b".repeat(700), 1000, "see file");
+  assert.match(short, /^a{700}\n\[\.\.\. 400 characters left out; see file \.\.\.\]\nb{300}$/);
+  assert.equal(shareOf(1, undefined), 10_000);
+  assert.equal(shareOf(4, { tokens: 180_000, contextWindow: 200_000 }), 5_000);
+  assert.equal(shareOf(3, { tokens: 200_000, contextWindow: 200_000 }), 1_000);
+});
