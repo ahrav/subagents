@@ -2,7 +2,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Role } from "./roles.ts";
 
 const BUILT_IN = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
-export const OWN_TOOLS = ["Agent", "steer_subagent", "get_subagent_result", "wait_for"];
+export const AGENT_TOOLS = ["Agent", "steer_subagent", "get_subagent_result"];
+export const OWN_TOOLS = [...AGENT_TOOLS, "wait_for"];
 
 export interface ToolPlan {
   /** Values of `--tools`; undefined leaves pi's default set. */
