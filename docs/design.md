@@ -67,8 +67,9 @@ The design follows a review of how subagent tools were used across a large set o
 14. A provider's stop is the reason of a pass until an answer follows it. A fault,
     an abort and a message that an extension takes leave it standing.
 15. A brief behind which a stop stands does not go out again from this session, its
-    later runs or its forks, also while its child is still at work. What a pass was
-    given counts as its brief. A stop reason that nobody knows counts as a stop.
+    later runs or its forks, also while its child is still at work. A message to a
+    child counts as a brief until an answer follows it. A stop reason that nobody
+    knows counts as a stop.
 16. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
 

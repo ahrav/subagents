@@ -115,6 +115,7 @@ export class Pass {
   private readonly process: PiProcess;
   private readonly onChange: () => void;
   private readonly onEnd: (outcome: Outcome) => void;
+  private readonly onAnswer: () => void;
   private readonly watch: NodeJS.Timeout;
   private last: AssistantMessage | undefined;
   private earlierText = "";
@@ -130,7 +131,8 @@ export class Pass {
   private seenBytes = 0;
   private watchers = 0;
 
-  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void) {
+  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: () => void = () => {}) {
+    this.onAnswer = onAnswer;
     this.onChange = onChange;
     this.onEnd = onEnd;
     this.byProvider = launch.stop;
@@ -314,6 +316,8 @@ export class Pass {
     // An extension that guards a stop aborts the run which would follow it. The stop is then how the pass ended, and the abort says nothing new.
     if (message.stopReason !== "aborted" || this.last?.stopReason !== "error") this.last = message;
     this.byProvider = standingStop(message, this.byProvider);
+    // A message that waits for the child's next step has no answer yet.
+    if (message.stopReason !== "error" && message.stopReason !== "aborted" && this.progress.unread === 0) this.onAnswer();
     this.spent.turns += 1;
     addUsage(this.spent.usage, message.usage);
     if (message.thinkingLevel) this.progress.effort = message.thinkingLevel;

@@ -140,6 +140,41 @@ await run("a stopped message bars that message and not the brief that was answer
   assert.match(newer.text, /stopped this same brief in "at-work"/);
 });
 
+await run("a message that was answered bars nobody behind a later stop, and one that no answer followed does", guarded, async (s) => {
+  const step = call("bash", { command: "true" });
+  const other = script({ text: "fine" }, { text: "went on" }, { text: "went on again" });
+  const waits = (agent_id) => call("get_subagent_result", { agent_id, wait: true });
+  const tell = (agent_id, message) => call("steer_subagent", { agent_id, message });
+  await s.prompt(
+    agent(script({ text: "answered" }, step, { error: STOP }), { name: "kid", ...now }),
+    tell("kid", "Please go on."),
+    waits("kid"),
+    agent(script(call("bash", { command: "sleep 3" }), step, { error: STOP }), { name: "at-work" }),
+    call("bash", { command: "sleep 1.5" }),
+    tell("at-work", "How far are you?"),
+    waits("at-work"),
+    agent(script({ ...step, delayMs: 3000 }, { error: STOP }), { name: "asked-early" }),
+    call("bash", { command: "sleep 1.5" }),
+    tell("asked-early", "One thing more."),
+    waits("asked-early"),
+    agent(other, { name: "other", ...now }),
+    tell("other", "Please go on."),
+    waits("other"),
+    tell("other", "How far are you?"),
+    waits("other"),
+    tell("other", "One thing more."),
+    { text: "ok" },
+  );
+  await s.settled(1, 60_000);
+  const results = s.results("get_subagent_result").map((r) => r.text);
+  for (const text of results.slice(0, 3)) assert.match(text, /It failed: Provider stopped with: content_filtered/);
+  assert.match(results[3], /state="done"[^]*went on/);
+  assert.match(results[4], /state="done"[^]*went on again/);
+  const told = s.results("steer_subagent").map((r) => r.text);
+  for (const text of told.slice(1, 3)) assert.match(text, /reads the message at its next step/);
+  assert.match(told[5], /stopped this same brief in "asked-early"/);
+});
+
 await run("while a stopped child is still being sent again, its brief waits for the answer", { config: { maxConcurrent: 2 }, extensions: { "again.ts": AGAIN } }, async (s) => {
   const twice = script({ error: STOP, times: 1 }, { text: "answered", delayMs: 6000 });
   await s.prompt({ tools: [["kid", twice], ["filler", script({ text: "short", delayMs: 3000 })], ["in-line", twice]].map(([name, prompt]) => ({ name: "Agent", arguments: { description: "c", prompt, name } })) }, { text: "ok" });

@@ -38,6 +38,8 @@ export interface Saved {
   error?: string;
   /** The digests of what its last pass was given. Behind a stop they stay until an answer follows. */
   brief?: string[];
+  /** The digests of the messages that no answer has followed. */
+  said?: string[];
   /** The words of a provider's stop that no answer has followed. */
   stop?: string;
   spent: Spent;
@@ -81,8 +83,8 @@ export interface Launched {
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, endedAt, error, brief, stop, spent, twin } = c;
-  return { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(stop === undefined ? {} : { stop }), spent, ...(twin === undefined ? {} : { twin }) };
+  const { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, spent, twin } = c;
+  return { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), spent, ...(twin === undefined ? {} : { twin }) };
 };
 
 const digest = (brief: string): string => createHash("sha256").update(brief.trim()).digest("hex");
@@ -269,7 +271,7 @@ export class Manager {
     for (const child of this.children.values()) known.set(child.id, child);
     const wanted = digest(brief);
     for (const child of known.values()) {
-      if (!child.brief?.includes(wanted)) continue;
+      if (!child.brief?.includes(wanted) && !child.said?.includes(wanted)) continue;
       const here = this.children.get(child.id);
       const stop = here?.pass ? here.pass.stopped : here ? here.stop : this.stopOf(child);
       if (stop !== undefined) throw new StoppedBrief(child.name, stop, here?.pass !== undefined);
@@ -346,7 +348,7 @@ export class Manager {
     if (child.pass) {
       const became = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
       if (became === "taken") return `An extension of ${child.name}'s session took the message for itself, so its model does not get it.`;
-      if (became === "read" && child.pass?.stopped === undefined) child.brief = [child.brief ?? [], digest(message)].flat();
+      if (became === "read" && child.pass?.stopped === undefined) child.said = [...(child.said ?? []), digest(message)];
       if (became === "read") return now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.`;
       await child.ended;
     }
@@ -543,10 +545,10 @@ export class Manager {
       // While it stood in line, the provider can have stopped the same brief in another child.
       for (const message of messages) this.refuseStopped(message);
       // A message to a child behind its stop is not what the provider stopped, so another child may still get it.
-      if (child.stop === undefined || !child.brief) child.brief = messages.map(digest);
+      if (child.stop === undefined || !child.brief) [child.brief, child.said] = child.passes === 1 ? [messages.map(digest), []] : [[], messages.map(digest)];
       this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });
-      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome));
+      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), () => void (child.said = []));
     } catch (error) {
       if (error instanceof StoppedBrief) child.stop = error.stop;
       queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
