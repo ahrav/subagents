@@ -36,7 +36,7 @@ export class Session {
     return new Session(options);
   }
 
-  constructor({ config, settings, roles = {}, extensions = {}, args = [], dir, env = {} } = {}) {
+  constructor({ config, settings, roles = {}, files = {}, extensions = {}, args = [], dir, env = {} } = {}) {
     this.dir = dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "subagents-test-"));
     this.agentDir = path.join(this.dir, "agent");
     this.cwd = path.join(this.dir, "work");
@@ -46,6 +46,10 @@ export class Session {
     fs.copyFileSync(path.join(root, "tests/support/scripted.ts"), path.join(this.agentDir, "extensions/scripted.ts"));
     for (const [name, source] of Object.entries(extensions)) fs.writeFileSync(path.join(this.agentDir, "extensions", name), source);
     for (const [name, text] of Object.entries(roles)) fs.writeFileSync(path.join(this.agentDir, "agents", `${name}.md`), text);
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(this.cwd, name)), { recursive: true });
+      fs.writeFileSync(path.join(this.cwd, name), text);
+    }
     fs.writeFileSync(path.join(this.agentDir, "settings.json"), JSON.stringify({ enabledModels: ["scripted/*"], retry: { baseDelayMs: 5, maxRetries: 3 }, ...settings }));
     if (config) fs.writeFileSync(path.join(this.agentDir, "subagents.json"), JSON.stringify(config));
     this.records = [];

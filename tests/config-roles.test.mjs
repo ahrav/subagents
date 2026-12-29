@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { test } from "node:test";
 import { DEFAULTS, parseConfig } from "../src/config.ts";
 import { judge, wantsLine } from "../src/pass.ts";
 import { shareOf } from "../src/inbox.ts";
 import { shorten } from "../src/manager.ts";
-import { parseRole } from "../src/roles.ts";
+import { loadRoles, parseRole } from "../src/roles.ts";
 import { planTools } from "../src/tools.ts";
 
 test("a wrong or unknown setting keeps the default and is named", () => {
@@ -19,6 +22,23 @@ test("a role file keeps its models, level, tools and prompt", () => {
   assert.deepEqual([role.models, role.thinking, role.family, role.tools, role.promptMode, role.prompt], [["a/b:high", "c"], "max", "other", ["read", "mcp:s/t"], "replace", "Body"]);
   assert.throws(() => parseRole("---\nname: r\n---\n", "r.md"), /needs a description/);
   assert.throws(() => parseRole("---\ndescription: d\nthinking: huge\n---\n", "r.md"), /not a level/);
+});
+
+test("of two roles with one name the later place wins, and a project counts when it is trusted", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-roles-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const places = { user: "agent/agents", shared: "work/.agents/agents", own: "work/.pi/agents" };
+  for (const [place, names] of [["user", ["worker", "a", "b", "c"]], ["shared", ["b", "c"]], ["own", ["c"]]]) {
+    fs.mkdirSync(path.join(dir, places[place]), { recursive: true });
+    for (const name of names) fs.writeFileSync(path.join(dir, places[place], `${name}.md`), `---\ndescription: ${place}\n---\n`);
+  }
+  const found = (trusted) => {
+    const { roles, problems } = loadRoles(path.join(dir, "agent"), path.join(dir, "work"), trusted);
+    assert.deepEqual(problems, []);
+    return ["worker", "a", "b", "c"].map((name) => roles.get(name).description);
+  };
+  assert.deepEqual(found(true), ["user", "user", "shared", "own"]);
+  assert.deepEqual(found(false), ["user", "user", "user", "user"]);
 });
 
 const host = (tools, skills = []) => ({ getAllTools: () => Object.entries(tools).map(([name, path]) => ({ name, sourceInfo: { path } })), getCommands: () => skills.map(([name, path]) => ({ name: `skill:${name}`, source: "skill", sourceInfo: { path } })) });

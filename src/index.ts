@@ -21,6 +21,19 @@ const slots = globalThis as Slots;
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} });
 
+/** Arguments that `Agent` tools of other packages take, each with the way to the same end here. */
+const REFUSED = {
+  schedule: "Agent has no schedule. Run wait_for with a timer, such as the command `sleep 1800`, and call Agent when it wakes you.",
+  isolated: "Agent has no isolated. Name a role whose file has a short tools list; its subagent gets those tools alone.",
+  max_turns: "Agent has no max_turns. Put the limit in the brief. To hold a subagent to a time, run wait_for with a timer and end it by steer_subagent with mode stop.",
+};
+
+/** pi hands arguments outside the schema on to the tool. A false or empty one asks for nothing. */
+function refuse(params: object): void {
+  const asked = Object.entries(REFUSED).filter(([name]) => (params as Record<string, unknown>)[name]);
+  if (asked.length) throw new Error(`No subagent was started. ${asked.map(([, way]) => way).join(" ")}`);
+}
+
 function agentText(manager: Manager): string {
   const roles = [...manager.roles().roles.values()].map((r) => `- ${r.name}: ${r.description}`);
   return [
@@ -56,6 +69,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
       cwd: Type.Optional(Type.String({ description: "Working directory. Default: yours" })),
     }),
     async execute(_id, params, signal) {
+      refuse(params);
       let children: Child[];
       let notes: string[] = [];
       if (params.resume) {

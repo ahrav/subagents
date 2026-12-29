@@ -91,6 +91,8 @@ export function judge(last: AssistantMessage | undefined, earlierText: string): 
 
 const DIALOGS = new Set(["select", "confirm", "input", "editor"]);
 const WATCH_MS = 15_000;
+/** How long a run may take to begin behind a message that an extension of the child took for itself. */
+const TAKEN_MS = 5_000;
 
 /**
  * One pass of one child: from its process start to the moment the child has settled with nothing left that would wake it.
@@ -152,29 +154,30 @@ export class Pass {
     };
   }
 
-  /** Hands the child a message for its next step. Resolves false when the pass ended first. */
-  async steer(message: string): Promise<boolean> {
-    if (this.outcome) return false;
+  /** Hands the child a message for its next step. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
+  async steer(message: string): Promise<"read" | "taken" | "over"> {
+    if (this.outcome) return "over";
     this.progress.unread += 1;
     this.onChange();
     try {
-      await this.submit({ type: "prompt", message, streamingBehavior: "steer" });
-      return true;
+      if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" })) !== "handled") return "read";
+      this.progress.unread -= 1;
+      return "taken";
     } catch {
       this.progress.unread -= 1;
-      return false;
+      return "over";
     }
   }
 
   /** Cuts the child's current step short and gives it the message at once. */
-  async interrupt(message: string): Promise<boolean> {
-    if (this.outcome) return false;
+  async interrupt(message: string): Promise<"read" | "taken" | "over"> {
+    if (this.outcome) return "over";
     this.open += 1;
     try {
       await this.process.request({ type: "abort" });
       return await this.steer(message);
     } catch {
-      return false;
+      return "over";
     } finally {
       this.open -= 1;
       this.maybeFinish();
@@ -187,9 +190,11 @@ export class Pass {
     this.process.kill();
   }
 
-  private async submit(command: Record<string, unknown>): Promise<void> {
+  /** Resolves with pi's word on what became of the message. */
+  private async submit(command: Record<string, unknown>): Promise<string | undefined> {
     this.open += 1;
     let answered = false;
+    let became: string | undefined;
     const close = (): void => {
       answered = true;
       this.open -= 1;
@@ -197,13 +202,22 @@ export class Pass {
     };
     try {
       await this.process.request(command, (data) => {
-        if ((data as { disposition?: string } | undefined)?.disposition === "started") this.settled = false;
+        const { disposition } = (data ?? {}) as { disposition?: string };
+        became = disposition;
+        if (disposition === "started") this.settled = false;
         close();
+        // pi starts no run for such a message, so no `agent_settled` follows. The extension can start one by itself, as a command does.
+        if (disposition === "handled" && this.progress.phase === "starting") {
+          setTimeout(() => {
+            if (this.progress.phase === "starting") this.fail("an extension of its session took the message, and no request went out");
+          }, TAKEN_MS).unref();
+        }
       });
     } catch (error) {
       if (!answered) close();
       throw error;
     }
+    return became;
   }
 
   private fail(error: string): void {

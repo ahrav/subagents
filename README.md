@@ -73,11 +73,13 @@ says so when it finds none.
 | `researcher` | Finding things out, with sources | Claude Fable 5.2, Claude Opus 5.6, GPT-6.2 Astra | xhigh |
 | `judge` | Deciding between options | Claude Opus 5.6, GPT-6.2 Astra, Claude Fable 5.2 | xhigh |
 | `scout` | Looking one thing up | Claude Haiku 5.5, Claude Sonnet 5.6 | medium |
+| `general-purpose` | Briefs and skills that ask for it by name. It has the tools of a new session | Your session's model | Your session's level |
 
 The first model of the list that your session can use runs. With none of them, the child runs on your session's model and
 the answer to the call says so. When `enabledModels` is set, children use those models only.
 
-A Markdown file in `~/.pi/agent/agents/` or, in a trusted project, `.pi/agents/` adds a role or replaces one:
+A Markdown file in `~/.pi/agent/agents/` or, in a trusted project, `.agents/agents/` or `.pi/agents/` adds a role or
+replaces one. The later place wins:
 
 ```markdown
 ---
@@ -94,6 +96,9 @@ Write tests for the change in the brief. Run them, and break the code once to se
 [pi-mcp-adapter](https://www.npmjs.com/package/pi-mcp-adapter), and `skills` takes skill names or paths.
 
 The model and level in a call win over the role's. A model that cannot run fails the call.
+
+`Agent` refuses `schedule`, `isolated` and `max_turns`, which other packages take, and its answer names the way to do each
+here.
 
 ## Behavior
 

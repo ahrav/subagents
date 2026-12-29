@@ -245,8 +245,9 @@ export class Manager {
       return `${child.name} has not started yet. The message is added to its brief.`;
     }
     if (child.pass) {
-      const taken = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
-      if (taken) return now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.`;
+      const became = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
+      if (became === "taken") return `An extension of ${child.name}'s session took the message for itself, so its model does not get it.`;
+      if (became === "read") return now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.`;
       await child.ended;
     }
     this.resume(child, message);
