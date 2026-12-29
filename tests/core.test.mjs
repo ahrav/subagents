@@ -98,7 +98,21 @@ await run("a message to a finished child goes on in its session", {}, async (s) 
   assert.ok(text.includes("pass one") && text.includes("pass two"));
 });
 
-await run("a message that an extension of the child takes for itself ends the pass", { extensions: { "hold.ts": `export default (pi) => pi.on("input", (e) => process.env.PI_SUBAGENTS_DEPTH && e.text.includes("HOLD") ? { action: "handled" } : undefined);` } }, async (s) => {
+const HOLD = `export default (pi) => pi.on("input", (e) => process.env.PI_SUBAGENTS_DEPTH && e.text.includes("HOLD") ? { action: "handled" } : undefined);`;
+
+await run("the parent hears of a message that an extension of the child takes in the middle of a run", { extensions: { "hold.ts": HOLD } }, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "sleep 3" }), { text: "end" }), { name: "kid" }), { text: "ok" });
+  await until(() => s.requests(1).length === 1, "the child's first request");
+  await s.prompt(call("steer_subagent", { agent_id: "kid", message: "HOLD" }), call("get_subagent_result", { agent_id: "kid" }), { text: "sent" });
+  await until(() => s.notices().length === 1, "the result");
+  assert.match(s.results("steer_subagent")[0].text, /took the message for itself, so its model does not get it/);
+  const during = s.results("get_subagent_result")[0].text;
+  assert.match(during, /At work/);
+  assert.doesNotMatch(during, /not read yet/);
+  assert.match(s.notices()[0], /state="done"[^]*end/);
+});
+
+await run("a message that an extension of the child takes for itself ends the pass", { extensions: { "hold.ts": HOLD } }, async (s) => {
   await s.prompt(
     agent(script({ text: "first" }), { name: "kid", run_in_background: false }),
     call("steer_subagent", { agent_id: "kid", message: "HOLD" }),

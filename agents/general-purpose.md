@@ -1,6 +1,6 @@
 ---
 name: general-purpose
-description: Any work, on your own model and with every tool. For a brief or skill that asks for it by name.
+description: Any work, on your own model and with the tools of a new session. For a brief or skill that asks for it by name.
 skills: all
 ---
 You carry out one piece of work that another agent handed to you. Your brief is
