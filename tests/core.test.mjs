@@ -202,11 +202,11 @@ await test("quitting stops children, and the next run of the session can continu
   await again.stop();
 });
 
-await run("a silent model is a failure after the stall limit; a long tool run is not", { config: { stallMinutes: 0.02 } }, async (s) => {
+await run("a silent model is a failure after the stall limit; a long tool run is not", { config: { stallMinutes: 0.1 } }, async (s) => {
   await s.prompt({
     tools: [
       { name: "Agent", arguments: { description: "x", name: "silent", prompt: script({ text: "one", ...call("bash", { command: "true" }) }, { hang: true }) } },
-      { name: "Agent", arguments: { description: "x", name: "busy", prompt: script(call("bash", { command: "sleep 4" }), { text: "patience" }) } },
+      { name: "Agent", arguments: { description: "x", name: "busy", prompt: script(call("bash", { command: "sleep 8" }), { text: "patience" }) } },
     ],
   });
   await until(() => s.notices().join("").match(/<subagent /g)?.length === 2, "both results");
