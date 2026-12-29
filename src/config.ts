@@ -12,6 +12,8 @@ export interface Config {
   stallMinutes: number;
   /** Models tried in this order for a role that names none, and for a second family. */
   models: string[];
+  /** Key that opens the screen from the prompt. An empty text binds none. */
+  key: string;
   /** Per-role defaults that take the place of the role file's. */
   roles: Record<string, { model?: string; thinking?: string }>;
 }
@@ -22,6 +24,7 @@ export const DEFAULTS: Config = {
   extensions: "all",
   stallMinutes: 20,
   models: [],
+  key: "alt+s",
   roles: {},
 };
 
@@ -35,6 +38,7 @@ const CHECKS: { [K in keyof Config]: [(value: unknown) => value is Config[K], st
   extensions: [(v): v is "all" | string[] => v === "all" || isStrings(v), '"all" or a list of paths'],
   stallMinutes: [(v): v is number => typeof v === "number" && v > 0, "a positive number"],
   models: [isStrings, "a list of model names"],
+  key: [(v): v is string => typeof v === "string", "a key such as alt+s, or an empty text"],
   roles: [
     (v): v is Config["roles"] => isObject(v) && Object.values(v).every((r) => isObject(r) && Object.entries(r).every(([k, x]) => (k === "model" || k === "thinking") && typeof x === "string")),
     "an object of { model?, thinking? } by role name",

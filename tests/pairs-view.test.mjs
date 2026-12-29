@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { noticeText, widgetRows } from "../src/view.ts";
+import { callText, noticeText, resultText, strip } from "../src/view.ts";
+import { activity } from "../src/pass.ts";
 import { Session, agent, call, script, sleep, until } from "./support/session.mjs";
 
 async function run(name, options, body) {
@@ -64,12 +65,17 @@ await run("a result names the model that gave it when the child changed models",
 
 const theme = { fg: (_c, t) => t };
 
-test("the widget lists running children, the line, and waits, and says how many it leaves out", () => {
-  const child = (name, state) => ({ name, state, label: "job", model: "p/claude-x", startedAt: Date.now() - 65_000, pass: { progress: { phase: "tools", doing: "bash ls" } } });
-  assert.deepEqual(widgetRows([child("b", "queued"), child("a", "running"), child("c", "done")], ["wait-1: x"], theme), ["● a 1m claude-x bash ls", "○ b in line", "◷ wait-1: x"]);
-  const many = widgetRows(Array.from({ length: 12 }, (_, i) => child(`n${i}`, "running")), [], theme);
-  assert.equal(many.length, 8);
-  assert.match(many[7], /and 5 more/);
+test("the strip fits its rows and columns, lines up, and counts what it leaves out", () => {
+  const child = (name, state = "running") => ({ name, state, label: "job", model: "p/claude-x", startedAt: Date.now() - 65_000, pass: { progress: { phase: "tools", doing: "bash ls -la" } } });
+  assert.deepEqual(strip([], [], 60, 6, theme, "alt+s"), []);
+  const three = strip([child("a"), child("longer"), child("q", "queued")], ["wait-1: x"], 40, 6, theme, "alt+s");
+  assert.deepEqual(three, ["● a       bash ls -la              1m05s", "● longer  bash ls -la              1m05s", "◷ wait-1: x", "○ 1 in line                  alt+s opens"]);
+  assert.deepEqual(strip([child("a")], [], 40, 6, theme, "alt+s").slice(1), ["                             alt+s opens"]);
+  const many = strip(Array.from({ length: 12 }, (_, i) => child(`n${i}`)), [], 40, 3, theme, "alt+s");
+  assert.equal(many.length, 3);
+  assert.match(many[2], /^○ 10 more/);
+  assert.deepEqual(strip([child("a"), child("b")], [], 40, 1, theme, ""), ["● 2 at work"]);
+  assert.equal(strip([child("a")], [], 40, 1, theme, "").length, 1);
 });
 
 test("a notice shows its first lines until it is expanded", () => {
@@ -77,4 +83,24 @@ test("a notice shows its first lines until it is expanded", () => {
   const options = { expanded: false, keyHint: () => "ctrl+o to expand" };
   assert.equal(noticeText(content, options, theme), "● a failed, 2.0 min\nl0\nl1\nl2\nl3\nl4\n4 more lines, ctrl+o to expand");
   assert.ok(noticeText(content, { ...options, expanded: true }, theme).endsWith("l8"));
+});
+
+test("calls name who and what for; results leave out what is meant for the model", () => {
+  const t = { fg: (_c, v) => v, bold: (v) => v };
+  const call = (tool, args, expanded = false) => callText(tool, { args, expanded }, t);
+  assert.equal(call("Agent", { name: "fix", description: "Fix it", prompt: "all\nof it" }), "fix Fix it");
+  assert.equal(call("Agent", { subagent_type: "judge", description: "Judge", prompt: "all\nof it", pair: true }, true), "judge Judge on two model families\nall\nof it");
+  assert.equal(call("steer_subagent", { agent_id: "fix", message: "look\nleft" }), "tell fix look ⏎ left");
+  assert.equal(call("wait_for", { command: "make", every: 90 }), "wait for make every 1m30s");
+  assert.equal(call("Agent", {}), "worker", "arguments that have not arrived yet");
+  const back = { expanded: false, isError: false, keyHint: () => "ctrl+o to expand" };
+  assert.equal(resultText("fix has started (worker, m, high).\nThe result will arrive as a message.\nA note.", back, t), "fix has started (worker, m, high).\nA note.");
+  assert.equal(resultText("wait-1 is running. You will be woken.", back, t), "");
+});
+
+test("a child that thinks says so, with the last thing it did", () => {
+  assert.equal(activity({ phase: "tools", doing: "bash make" }), "bash make");
+  assert.equal(activity({ phase: "model", doing: "bash make" }), "thinking, after bash make");
+  assert.equal(activity({ phase: "model", doing: "" }), "thinking");
+  assert.equal(activity(undefined), "starting");
 });

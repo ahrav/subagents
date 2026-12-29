@@ -72,13 +72,13 @@ function readDir(dir: string, into: Map<string, Role>, problems: string[]): void
 }
 
 /**
- * A project role replaces a user role of the same name, and a user role replaces a packaged one. A project keeps roles in
- * `.agents/agents`, which other agent tools read too, and in pi's own directory, which wins.
+ * A project role replaces a user role of the same name. A user role replaces one that another package brings, and that one replaces a role of this package.
+ * A project keeps roles in `.agents/agents`, which other agent tools read too, and in pi's own directory, which wins.
  */
-export function loadRoles(agentDir: string, cwd: string, trusted: boolean): { roles: Map<string, Role>; problems: string[] } {
+export function loadRoles(agentDir: string, cwd: string, trusted: boolean, fromPackages: readonly string[] = []): { roles: Map<string, Role>; problems: string[] } {
   const roles = new Map<string, Role>();
   const problems: string[] = [];
-  readDir(PACKAGED, roles, problems);
+  for (const dir of [PACKAGED, ...fromPackages]) readDir(dir, roles, problems);
   readDir(path.join(agentDir, "agents"), roles, problems);
   if (trusted) for (const dir of [".agents", CONFIG_DIR_NAME]) readDir(path.join(cwd, dir, "agents"), roles, problems);
   return { roles, problems };

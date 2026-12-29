@@ -30,6 +30,8 @@ export interface Progress {
   /** Steering messages the child has not read yet. */
   unread: number;
   effort?: string;
+  /** What the model is writing now, while somebody watches. */
+  live?: { kind: "text" | "thinking"; text: string };
   /** The model that gave the last answer. An extension in the child may change it, for example behind a provider's stop. */
   model?: string;
 }
@@ -96,6 +98,14 @@ const TAKEN_MS = 5_000;
  * One pass of one child: from its process start to the moment the child has settled with nothing left that would wake it.
  * `onEnd` runs once, after the process has gone.
  */
+/** What a child does now, in a few words. While the model works, the last tool call says how far it is. */
+export function activity(progress: Pick<Progress, "phase" | "doing"> | undefined): string {
+  if (!progress || progress.phase === "starting") return "starting";
+  if (progress.phase === "waiting") return "waiting";
+  if (progress.phase === "tools" && progress.doing) return progress.doing;
+  return progress.doing ? `thinking, after ${progress.doing}` : "thinking";
+}
+
 export class Pass {
   readonly spent: Spent = { turns: 0, usage: noUsage() };
   readonly progress: Progress = { phase: "starting", doing: "", unread: 0 };
@@ -112,6 +122,7 @@ export class Pass {
   private pendingWork = 0;
   private quietSince = Date.now();
   private seenBytes = 0;
+  private watchers = 0;
 
   constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void) {
     this.onChange = onChange;
@@ -120,7 +131,8 @@ export class Pass {
       args: launch.args,
       cwd: launch.cwd,
       env: launch.env,
-      wants: wantsLine,
+      // Each piece of an answer is a line of its own. They are parsed only while somebody watches.
+      wants: (head) => wantsLine(head) || (this.watchers > 0 && head.startsWith('{"type":"message_update"')),
       onRecord: (record) => this.record(record),
       onExit: (exit) => this.exit(exit),
     });
@@ -131,6 +143,15 @@ export class Pass {
 
   get pid(): number | undefined {
     return this.process.pid;
+  }
+
+  /** Keeps `progress.live` up to date until the returned function is called. */
+  watchLive(): () => void {
+    this.watchers += 1;
+    return () => {
+      this.watchers -= 1;
+      if (this.watchers === 0) delete this.progress.live;
+    };
   }
 
   /** Hands the child a message for its next step. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
@@ -225,7 +246,16 @@ export class Pass {
         }
         break;
       }
+      case "message_update": {
+        const event = record.assistantMessageEvent as { type?: string; delta?: string } | undefined;
+        const kind = event?.type === "text_delta" ? "text" : event?.type === "thinking_delta" ? "thinking" : undefined;
+        if (!kind) return;
+        const { live } = this.progress;
+        this.progress.live = { kind, text: (live?.kind === kind ? live.text : "") + (event?.delta ?? "") };
+        break;
+      }
       case "message_end":
+        delete this.progress.live;
         this.answered(record.message as AssistantMessage);
         break;
       // The tools of the step before are through, and the model has the word from here on, also while it has sent nothing.

@@ -33,6 +33,11 @@ The design follows a review of how subagent tools were used across a large set o
 | `inbox.ts` | When finished work reaches the parent |
 | `waits.ts` | `wait_for` |
 | `ladder.ts` | In a child: steps effort down at rate limits |
+| `view.ts` | Strip above the prompt, how calls and results are drawn, `/subagents` |
+| `screen.ts` | The screen: layout, keys, mouse |
+| `reader.ts` | The window onto a run: scrolling, selection, open steps |
+| `steps.ts` | How one step is drawn |
+| `transcript.ts` | A session file as steps, spans of time and search |
 | `jsonl.ts`, `proctree.ts` | Stream reader; process tree termination |
 
 ## Rules the code keeps
@@ -48,13 +53,16 @@ The design follows a review of how subagent tools were used across a large set o
 6. A queued steer is either delivered, or starts the next pass.
 7. When the parent process ends, its children end. Their sessions can be resumed.
 8. Commands of `wait_for` pass through the same `tool_call` guards as `bash`.
-9. A pass fails when an extension of the child takes its message and starts no
-   run within five seconds. The extension's own work counts. Where a run is at
-   work already, the parent hears that the child's model does not get the message.
-10. `Agent` starts nothing when a call holds `schedule`, `isolated` or
+9. The children of a pair run on two families, and their answers arrive together.
+10. A frame of the screen draws the steps it shows. What tools printed is read when a step is opened.
+11. A pass fails when an extension of the child takes its message and starts no
+    run within five seconds. The extension's own work counts. Where a run is at
+    work already, the parent hears that the child's model does not get the message.
+12. `Agent` starts nothing when a call holds `schedule`, `isolated` or
     `max_turns`, and names the way to do it here.
-11. Of two role files with one name, the later place wins: packaged, user,
-    `.agents/agents`, `.pi/agents`. The last two count in a trusted project.
+13. Of two role files with one name, the later place wins: packaged, other
+    packages, user, `.agents/agents`, `.pi/agents`. The last two count in a
+    trusted project.
 
 ## Plan
 
@@ -62,7 +70,10 @@ Each slice lands with its tests.
 
 1. Core: launch, results, steering, resume, stop, queue, records, reload.
 2. `wait_for`.
-3. Families: `against` and `family: other` are in. Pairs and one challenge round follow.
+3. Families: `against`, `family: other`, pairs, one challenge round.
 4. Evals: tool adherence, launch cost, scout models, decision models.
-5. Widget and `/subagents`.
+5. The strip, the screen and `/subagents`.
 6. Standing roles, after a trial.
+7. Decision models, if a use proves its worth. The feature is opt-in: a setting in `subagents.json` names the model, and
+   without that setting the package calls no decision model and needs no key for one. The first candidate is `wait_for`,
+   where the model would judge whether a change in the output is worth waking the session.

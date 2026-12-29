@@ -8,6 +8,8 @@ a `pi --mode rpc` process of its own. `docs/design.md` lists the parts, the rule
 - After a code change run `npm test` and `npm run typecheck`, and fix each failure before you report the change done.
 - After a change to a tool description, a parameter, or a file in `agents/`, run `npm run eval`. It calls real models and
   costs money, so tell the user before you run it for them.
+- After a change to `transcript.ts`, `reader.ts`, `steps.ts` or `screen.ts`, run `npm run bench:ui` and look at the screen in a
+  terminal at 140, 80 and 40 columns.
 - After a change to `process.ts`, `pass.ts`, `manager.ts` or `inbox.ts`, run `npm run bench` and compare with the table
   in `README.md`.
 - A test that starts pi goes through `tests/support/session.mjs`. That harness removes every credential, so a test runs
