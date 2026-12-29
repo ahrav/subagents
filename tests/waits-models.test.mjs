@@ -45,6 +45,7 @@ await run("a wait passes the guards of bash and can be cancelled", { extensions:
   await s.prompt({ tools: [{ name: "wait_for", arguments: { command: "echo forbidden" } }, { name: "wait_for", arguments: { command: "sleep 30" } }] }, call("wait_for", { cancel: "wait-2" }), { text: "ok" });
   await until(() => s.notices().length === 1, "the refusal");
   assert.match(s.notices()[0], /failed:[^]*guard says no/);
+  await until(() => s.results("wait_for").length === 3, "the cancellation");
   assert.match(s.results("wait_for")[2].text, /wait-2 is cancelled/);
 });
 
