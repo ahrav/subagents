@@ -54,6 +54,9 @@ Answer the question in the brief. Give a file and line for each fact.
 
 The model and level in a call win over the role's. A model that cannot run fails the call.
 
+`Agent` refuses `schedule`, `isolated` and `max_turns`, which other packages take, and its answer names the way to do each
+here.
+
 ## Behavior
 
 - A child succeeds when its last message stopped by itself and holds text. Anything else is a failure. The failure

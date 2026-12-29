@@ -50,6 +50,8 @@ The design follows a review of how subagent tools were used across a large set o
 8. Commands of `wait_for` pass through the same `tool_call` guards as `bash`.
 9. A pass fails when an extension of the child takes its message and starts no
    run within five seconds.
+10. `Agent` starts nothing when a call holds `schedule`, `isolated` or
+    `max_turns`, and names the way to do it here.
 
 ## Plan
 

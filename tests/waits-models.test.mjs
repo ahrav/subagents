@@ -70,6 +70,18 @@ await run("a child may start a child; its result and cost come up; a third level
 
 const fixed = "---\ndescription: fixed\nmodel: gpt-one\nthinking: low\ntools: bash\n---\nWork.";
 
+await run("Agent refuses what it cannot do, starts nothing, and names the way", {}, async (s) => {
+  const ask = (more) => agent(script({ text: "ran" }), { run_in_background: false, ...more });
+  await s.prompt(ask({ schedule: "every 1h" }), ask({ isolated: true }), ask({ max_turns: 3 }), ask({ isolated: false, max_turns: 0, schedule: "" }), { text: "ok" });
+  await s.settled(1);
+  const [schedule, isolated, turns, nothing] = s.results("Agent").map((r) => r.text);
+  assert.match(schedule, /No subagent was started[^]*no schedule[^]*wait_for/);
+  assert.match(isolated, /No subagent was started[^]*no isolated[^]*short tools list/);
+  assert.match(turns, /No subagent was started[^]*no max_turns[^]*mode stop/);
+  assert.match(nothing, /state="done"[^]*ran/);
+  assert.equal(s.requests(1).length, 1);
+});
+
 await run("the call's model and level win over the role's; a bad model fails the launch", { roles: { fixed } }, async (s) => {
   const launch = (more) => ({ name: "Agent", arguments: { description: "x", prompt: script({ text: "k" }), subagent_type: "fixed", ...more } });
   await s.prompt({ tools: [launch({}), launch({ model: "claude-two:high" }), launch({ model: "claude-two", thinking: "max" }), launch({ model: "claude" }), launch({ model: "gemini" })] }, { text: "ok" });
