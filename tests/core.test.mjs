@@ -232,6 +232,7 @@ await run("a print run stays until its children are through", { }, async (s) => 
   const { spawnSync } = await import("node:child_process");
   const root = path.resolve(import.meta.dirname, "..");
   const out = spawnSync(process.execPath, [path.join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"), "-p", "-e", path.join(root, "src/index.ts"), "--model", "scripted/claude-one", script(agent(script({ text: "child done", delayMs: 500 })), { text: "launched" }, { text: "final words" })], { cwd: s.cwd, encoding: "utf8", timeout: 30_000, env: { ...process.env, PI_CODING_AGENT_DIR: s.agentDir, SCRIPT_LOG: s.log, PI_OFFLINE: "1", AWS_PROFILE: "", AWS_EC2_METADATA_DISABLED: "true", AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" } });
+  assert.deepEqual([out.status, out.signal, out.error], [0, null, undefined], out.stderr);
   assert.match(out.stdout, /final words/, out.stderr);
   assert.ok(s.requests(0).some((r) => r.last.includes("child done")));
 });

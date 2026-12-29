@@ -66,19 +66,23 @@ function preferred(models: AnyModel[], provider: string | undefined): AnyModel {
 
 /**
  * Finds the one model `text` names among `usable`: by `provider/id`, by id, by base name, then by a part of the base name.
- * Two routes to the same model count as one. A text that fits several models throws with their names.
+ * Two routes to the same model count as one. A text that fits several models throws with their names. A name ahead of a slash holds: it is the provider,
+ * or the lab in the id of a route, and the brief goes to no other one.
  */
 export function findModel(usable: readonly AnyModel[], text: string, provider?: string): AnyModel {
   const exact = usable.filter((m) => refOf(m) === text || m.id === text);
   if (exact.length) return preferred(exact, provider);
-  const wanted = loose(baseName(text.slice(text.indexOf("/") + 1)));
-  const named = usable.filter((m) => loose(baseName(m.id)) === wanted);
+  const slash = text.indexOf("/");
+  const place = slash === -1 ? undefined : text.slice(0, slash).toLowerCase();
+  const open = place === undefined ? usable : usable.filter((m) => m.provider.toLowerCase() === place || m.id.toLowerCase().startsWith(`${place}/`));
+  const wanted = loose(baseName(text.slice(slash + 1)));
+  const named = open.filter((m) => loose(baseName(m.id)) === wanted);
   if (named.length) return preferred(named, provider);
-  const partial = wanted ? usable.filter((m) => loose(baseName(m.id)).includes(wanted)) : [];
+  const partial = wanted ? open.filter((m) => loose(baseName(m.id)).includes(wanted)) : [];
   const names = [...new Map(partial.map((m) => [loose(baseName(m.id)), baseName(m.id)])).values()];
   if (names.length === 1) return preferred(partial, provider);
   if (names.length > 1) throw new Error(`Model "${text}" fits several: ${names.join(", ")}. Name one.`);
-  const all = [...new Set(usable.map((m) => baseName(m.id)))].sort();
+  const all = [...new Set(usable.map((m) => (place === undefined ? baseName(m.id) : refOf(m))))].sort();
   throw new Error(`Model "${text}" is unavailable here. Available: ${all.join(", ") || "none"}.`);
 }
 
