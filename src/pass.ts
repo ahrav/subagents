@@ -89,6 +89,8 @@ export function judge(last: AssistantMessage | undefined, earlierText: string): 
 
 const DIALOGS = new Set(["select", "confirm", "input", "editor"]);
 const WATCH_MS = 15_000;
+/** How long a run may take to begin behind a message that an extension of the child took for itself. */
+const TAKEN_MS = 5_000;
 
 /**
  * One pass of one child: from its process start to the moment the child has settled with nothing left that would wake it.
@@ -176,8 +178,15 @@ export class Pass {
     };
     try {
       await this.process.request(command, (data) => {
-        if ((data as { disposition?: string } | undefined)?.disposition === "started") this.settled = false;
+        const { disposition } = (data ?? {}) as { disposition?: string };
+        if (disposition === "started") this.settled = false;
         close();
+        // pi starts no run for such a message, so no `agent_settled` follows. The extension can start one by itself, as a command does.
+        if (disposition === "handled" && this.progress.phase === "starting") {
+          setTimeout(() => {
+            if (this.progress.phase === "starting") this.fail("an extension of its session took the message, and no request went out");
+          }, TAKEN_MS).unref();
+        }
       });
     } catch (error) {
       if (!answered) close();

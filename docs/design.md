@@ -48,6 +48,8 @@ The design follows a review of how subagent tools were used across a large set o
 6. A queued steer is either delivered, or starts the next pass.
 7. When the parent process ends, its children end. Their sessions can be resumed.
 8. Commands of `wait_for` pass through the same `tool_call` guards as `bash`.
+9. A pass fails when an extension of the child takes its message and starts no
+   run within five seconds.
 
 ## Plan
 

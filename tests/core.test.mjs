@@ -98,6 +98,18 @@ await run("a message to a finished child goes on in its session", {}, async (s) 
   assert.ok(text.includes("pass one") && text.includes("pass two"));
 });
 
+await run("a message that an extension of the child takes for itself ends the pass", { extensions: { "hold.ts": `export default (pi) => pi.on("input", (e) => process.env.PI_SUBAGENTS_DEPTH && e.text.includes("HOLD") ? { action: "handled" } : undefined);` } }, async (s) => {
+  await s.prompt(
+    agent(script({ text: "first" }), { name: "kid", run_in_background: false }),
+    call("steer_subagent", { agent_id: "kid", message: "HOLD" }),
+    call("get_subagent_result", { agent_id: "kid", wait: true }),
+    { text: "ok" },
+  );
+  await s.settled(1, 30_000);
+  assert.match(s.results("get_subagent_result")[0].text, /state="failed"[^]*took the message, and no request went out/);
+  assert.equal(s.requests(1).length, 1);
+});
+
 await run("stop ends the child and everything it started", {}, async (s) => {
   const pidFile = path.join(s.dir, "pid");
   await s.prompt(agent(script(call("bash", { command: `sleep 300 & echo $! > ${pidFile}; wait` })), { name: "kid" }), { text: "ok" });
