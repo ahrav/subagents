@@ -141,7 +141,7 @@ export type Send = (pid: number, signal: "SIGTERM" | "SIGKILL") => void;
 export function terminate(table: ProcessTable | undefined, child: KillTarget, send: Send, first?: () => void): Proc[] {
   if (!table) {
     first?.();
-    send(-child.pid, "SIGTERM");
+    if (child.holdsPid()) send(-child.pid, "SIGTERM");
     return [];
   }
   const snap = table.snapshot();
@@ -156,10 +156,10 @@ export function terminate(table: ProcessTable | undefined, child: KillTarget, se
   return recorded;
 }
 
-/** When `table` is undefined, both `terminate` and `finish` target only the process group identified by `child.pid`. */
+/** When `table` is undefined, both `terminate` and `finish` target only the process group identified by `child.pid`, while the child holds that number. */
 export function finish(table: ProcessTable | undefined, child: KillTarget, recorded: Proc[], send: Send): void {
   if (!table) {
-    send(-child.pid, "SIGKILL");
+    if (child.holdsPid()) send(-child.pid, "SIGKILL");
     return;
   }
   const holds = child.holdsPid();

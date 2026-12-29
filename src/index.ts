@@ -160,7 +160,7 @@ function registerWait(pi: ExtensionAPI, waits: Waits): void {
       label: Type.Optional(Type.String({ description: "What you wait for, in a few words" })),
       every: Type.Optional(Type.Number({ description: "Seconds between runs, at least 5", minimum: 1 })),
       until: Type.Optional(StringEnum(["success", "change"], { description: "With every. Default success" })),
-      minutes: Type.Optional(Type.Number({ description: "Wake after this long even if nothing happened", exclusiveMinimum: 0 })),
+      minutes: Type.Optional(Type.Number({ description: "Wake after this long even if nothing happened, and end the command", exclusiveMinimum: 0 })),
       cancel: Type.Optional(Type.String({ description: "Id of a wait to cancel, in place of command" })),
     }),
     async execute(_id, params, _signal, _update, ctx) {
@@ -199,11 +199,12 @@ export default function subagents(pi: ExtensionAPI): void {
   let widget: Strip | undefined;
   let waits: Waits;
 
-  const pending = (): number => manager.activeCount + waits.size + manager.inbox.size;
+  // Behind an abort a notice waits for the next message, and in a child that comes with its next pass. So it holds this one open no longer.
+  const pending = (): number => manager.activeCount + waits.size + (manager.inbox.session === "held" ? 0 : manager.inbox.size);
   const show = (): void => {
     if (level > 0) {
-      // A child that still waits must say so before it settles. A lower count waits for the end of a turn, when the run it caused is on the parent's record.
-      if (pending() > reported) report();
+      // A child that still waits must say so before it settles. A lower count waits for the end of a turn, when the run it caused is on the parent's record. Behind an abort no run follows.
+      if (pending() > reported || manager.inbox.session === "held") report();
       return;
     }
     const parts = [manager.activeCount && `${manager.activeCount} subagent${manager.activeCount === 1 ? "" : "s"}`, waits.size && `${waits.size} wait${waits.size === 1 ? "" : "s"}`].filter(Boolean);
@@ -235,7 +236,7 @@ export default function subagents(pi: ExtensionAPI): void {
   registerWait(pi, waits);
   if (level === 0) registerView(pi, manager, waits, manager.config.key);
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     ui = ctx.ui;
     if (level === 0 && ctx.mode === "tui") {
       widget = new Strip(ctx.ui, () => ({
@@ -251,7 +252,7 @@ export default function subagents(pi: ExtensionAPI): void {
     manager.bind(pi, ctx);
     manager.onChange = show;
     if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));
-    manager.restore(ctx);
+    manager.restore(ctx, event.reason === "reload");
     if (level === 0 && manager.problems.length && ctx.hasUI) ctx.ui.notify(`subagents:\n${manager.problems.join("\n")}`, "warning");
     show();
   });

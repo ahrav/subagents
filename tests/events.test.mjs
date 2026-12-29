@@ -58,6 +58,7 @@ test("another extension brings a role and hears of every end, also of one during
 const LOOK = `import * as fs from "node:fs"; export default (pi) => pi.on("agent_start", () => { if (process.env.PI_SUBAGENTS_DEPTH) fs.appendFileSync(process.env.SCRIPT_LOG + ".parents", process.env.PI_SUBAGENT_PARENT_SESSION + "\\n"); });`;
 
 await run("another extension hears of each pass before it starts, and results and notices name their children by id", { config: { maxConcurrent: 1 }, extensions: { "partner.ts": PARTNER("/none"), "look.ts": LOOK } }, async (s) => {
+  s.lost = ["never 1"];
   const said = () => fs.readFileSync(`${s.log}.said`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   const ended = () => fs.readFileSync(`${s.log}.ended`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   /** In the order of the calls. Their ends come in the order in which they are through. */

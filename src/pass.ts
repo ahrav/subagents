@@ -14,9 +14,12 @@ export interface Launch {
   stop?: string;
   /** What the child's session is called. It goes over the pipe, since a command line can be read by every user of the host. */
   title: string;
-  /** The child's model as this session knows it. */
-  model: Pick<Model<Api>, "provider" | "id" | "baseUrl">;
+  /** Says why nothing may go to the model that the child runs on, by what the session allows now. */
+  refuses(there: Place | undefined): Promise<string | undefined>;
 }
+
+/** Where a child's requests go. An extension can put a model of one name at another address, and it can change the model on the way. */
+export type Place = Pick<Model<Api>, "provider" | "id" | "baseUrl">;
 
 /** How one pass ended. `text` is the child's last answer, partial when the pass failed. */
 export interface Outcome {
@@ -124,6 +127,7 @@ export class Pass {
   private readonly onChange: () => void;
   private readonly onEnd: (outcome: Outcome) => void;
   private readonly onAnswer: () => void;
+  private readonly refuses: Launch["refuses"];
   private readonly watch: NodeJS.Timeout;
   /** Resolves when the brief is on its way. A message that comes earlier waits for it. */
   private readonly briefed: Promise<void>;
@@ -147,6 +151,7 @@ export class Pass {
     this.onChange = onChange;
     this.onEnd = onEnd;
     this.byProvider = launch.stop;
+    this.refuses = launch.refuses;
     this.process = new PiProcess({
       args: launch.args,
       cwd: launch.cwd,
@@ -161,23 +166,36 @@ export class Pass {
     this.briefed = this.brief(launch, prompt);
   }
 
-  /**
-   * Sends the brief once the child has said where its model is. An extension can put a model of the same name at another address, and the child need not
-   * load that extension. Where an extension of the child has chosen another model by now, that choice holds. Resolves when the brief is on its way, or
-   * when none goes out.
-   */
-  private async brief({ title, model }: Launch, prompt: string): Promise<void> {
+  /** Sends the brief once the child has said where its model is. Resolves when the brief is on its way, or when none goes out. */
+  private async brief({ title }: Launch, prompt: string): Promise<void> {
+    // A run that an extension of the child starts by itself does not end the pass ahead of the brief.
+    this.open += 1;
     try {
-      let there: Launch["model"] | undefined;
-      await Promise.all([this.process.request({ type: "set_session_name", name: title }), this.process.request({ type: "get_state" }, (data) => (there = (data as { model?: Launch["model"] }).model))]);
-      if (there?.provider === model.provider && there.id === model.id && there.baseUrl !== model.baseUrl)
-        return this.fail(`its brief did not go out, since ${model.provider}/${model.id} is at another address in its session than in this one. An extension of this session can have set the address`);
+      const [why] = await Promise.all([this.refusal(), this.process.request({ type: "set_session_name", name: title })]);
+      if (why) return this.fail(`its brief did not go out. ${why}`);
       if (this.outcome) return;
       void this.submit({ type: "prompt", message: prompt }).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
     } catch (error) {
       // Where the process has ended, its exit says more.
       if (this.process.running) this.fail(`it did not accept its brief: ${(error as Error).message}`);
+    } finally {
+      this.open -= 1;
     }
+  }
+
+  /** Asks the child where its model is, and the session whether something may go there. */
+  private async refusal(): Promise<string | undefined> {
+    let there: Place | undefined;
+    await this.process.request({ type: "get_state" }, (data) => (there = (data as { model?: Place }).model));
+    return this.refuses(there);
+  }
+
+  /** Throws where the session may not send to the child's model as it is now. A child that has ended is no error here. */
+  private async allow(): Promise<void> {
+    await this.briefed;
+    if (this.outcome) return;
+    const why = await this.refusal().catch(() => undefined);
+    if (why) throw new Error(`Nothing was sent. ${why}`);
   }
 
   get pid(): number | undefined {
@@ -198,12 +216,14 @@ export class Pass {
     };
   }
 
-  /** Hands the child a message for its next step. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
+  /** Hands the child a message for its next step, where the session may send to its model. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
   async steer(message: string): Promise<"read" | "taken" | "over"> {
+    if (this.outcome) return "over";
+    await this.allow();
+    // The pass can have ended meanwhile, and its process still be there.
     if (this.outcome) return "over";
     this.progress.unread += 1;
     this.onChange();
-    await this.briefed;
     try {
       if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" })) !== "handled") return "read";
       this.progress.unread -= 1;
@@ -216,7 +236,7 @@ export class Pass {
 
   /** Cuts the child's current step short and gives it the message at once. */
   async interrupt(message: string): Promise<"read" | "taken" | "over"> {
-    await this.briefed;
+    await this.allow();
     if (this.outcome) return "over";
     this.open += 1;
     try {
@@ -399,6 +419,8 @@ export class Pass {
     if (!this.outcome) {
       this.outcome = { state: "failed", text: this.last ? textOf(this.last) || this.earlierText : "", error: `its process ended with ${how}${exit.stderr ? `: ${exit.stderr.slice(-1500)}` : ""}` };
     }
+    const { unread } = this.progress;
+    if (unread && this.outcome.state !== "done") this.outcome.note = `${unread} message(s) to it were not read.`;
     this.onEnd({ ...this.outcome, ...(this.byProvider === undefined ? {} : { stop: this.byProvider }) });
   }
 }

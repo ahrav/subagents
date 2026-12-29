@@ -12,9 +12,9 @@ The design follows a review of how subagent tools were used across a large set o
 | Four launches in five start one child, in the background | One `Agent` call starts one child. Several calls in one message start several |
 | A quarter of all children ran one shell command, so that their parent would wake later | `wait_for` runs a command without a model and wakes the parent |
 | Steering is the second most used action | `steer_subagent` takes a name. A finished child starts a new pass with the message |
-| Children use `bash`, `read`, `write` and `edit`, and little else | A child gets the tools its role lists, and only the extensions those tools come from |
+| Children use `bash`, `read`, `write` and `edit`, and little else | A child gets the tools its role lists. With a list of extensions in the settings it loads those and the ones that its tools come from |
 | Pinned agent files silently replaced the requested model | The call wins. A model that cannot run fails the launch |
-| Result previews were cut at 500 characters, so nearly every result cost a second call | Results arrive whole up to 10,000 characters |
+| Result previews were cut at 500 characters, so nearly every result cost a second call | Results arrive whole up to 10,000 characters, or to a share of what is free in the context |
 | Runs last 15 to 90 minutes | Children keep running across `/reload` |
 
 ## Parts
@@ -49,9 +49,12 @@ The design follows a review of how subagent tools were used across a large set o
    model lacks is lowered, and the receipt says so.
 3. One child's failure leaves its siblings running.
 4. A finished pass reaches the parent once: by its notice, or by
-   `get_subagent_result`, or as a foreground result.
+   `get_subagent_result`, or as a foreground result. A new pass takes no result off
+   its way. Where the session went without a word, its next run hears which children
+   ended with it.
 5. After the user presses Escape, results wait for the user's next message.
-6. A queued steer is either delivered, or starts the next pass.
+6. A queued steer is delivered, starts the next pass, or is named as not read in the
+   result of a pass that failed. Two messages never start two processes on one session.
 7. When the parent process ends, its children end. Their sessions can be resumed.
 8. Commands of `wait_for` pass through the same `tool_call` guards as `bash`.
 9. The children of a pair run on two families, and their answers arrive together.
@@ -64,36 +67,42 @@ The design follows a review of how subagent tools were used across a large set o
     `max_turns`, and names the way to do it here.
 13. Of two role files with one name, the later place wins: packaged, other
     packages, user, `.agents/agents`, `.pi/agents`. The last two count in a
-    trusted project. A file with a bound that has no effect here takes the name away.
+    trusted project. A file with a bound that has no effect here takes the name away,
+    and so does one that does not read or says too little.
 14. A provider's stop is the reason of a pass until an answer follows it. A fault,
     an abort and a message that an extension takes leave it standing.
 15. A brief behind which a stop stands does not go out again from this session, its
     later runs or its forks, also while its child is still at work. A message to a
-    child counts as a brief until an answer follows it. A stop reason that nobody
-    knows counts as a stop.
+    child counts as a brief until an answer follows it, and messages that went out
+    as one text count together too. A stop reason that nobody knows counts as a stop.
+    Another branch or a fork that goes on from a point ahead of the stop knows it.
+    A message to the child itself goes only to one that has the extensions that pi
+    finds, since a guard among them takes it.
 16. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
 17. A brief goes to a provider that the call, a role file of the user, a setting or
     the user's own list of models names, or to the one that the session runs on. A
-    login alone chooses none, and neither does a role file of the project. A child
-    is held to the session's list, and so are its own children.
+    login alone chooses none, and neither does a role file of a project or a package.
+    A child gets the session's list at its start, and so do its own children.
 18. A child goes on as it was started. `resume` with another model or folder, or
-    with `pair`, sends nothing. Each message and each start asks the list of models
-    as it is then, and sends nothing for a model that has left it.
+    with `pair`, sends nothing. Each message and each start asks whether the session
+    may send to the child's model as both are then, and otherwise sends nothing.
 19. What an extension of a child throws is named in the child's result, and so is a
     process that ended badly behind a whole answer.
 20. Without a list in the settings a child loads the extensions that the session
     loads: those of its command line, and what pi finds unless `--no-extensions`
-    stands there. Another program that runs pi inside has a command line of its own,
-    so there the child loads what pi finds, and the answer says so.
-21. No child starts while the settings are there and do not say which extensions it
-    may load.
-22. A brief goes out once the child has answered that its model is at the address
-    that the session has. A child whose own extensions have chosen another model by
-    then keeps their choice.
-23. A child runs the pi that runs the session.
-24. The command line of a child holds no text of a role, a call or a brief.
-25. A new child gets an id that no session in its folder has.
+    stands there. What the command line took from the session, a child does not get
+    back: context files, skills, MCP servers, excluded tools.
+21. No child starts while it is not known which extensions it may load: the settings
+    do not read, or the session runs inside another program and the settings have no
+    list.
+22. A brief and a message go out once the child has answered which model it runs on
+    and at which address. The session has to know that model at the same address.
+23. A child runs the pi that runs the session, and never one from PATH.
+24. The command line of a child holds no text of a role, a call or a brief, and no
+    name that somebody gave.
+25. A new child gets a random id that no session in its folder, no child and no name
+    has.
 26. Other extensions of the session hear of each pass, with its whole text, before it
     starts. Each result and each notice names its children by id, since a later child
     can take a name.

@@ -70,7 +70,7 @@ function preferred(models: AnyModel[], provider: string | undefined): AnyModel {
 /**
  * Finds the one model `text` names among `usable`: by `provider/id`, by id, by base name, then by a part of the base name.
  * Two routes to the same model count as one. A text that fits several models throws with their names. A name ahead of the first slash is the provider,
- * and the brief goes to no other one. A route in the id, such as `us.`, holds in the same way. A text without a slash names no provider: with `near` it
+ * and the brief goes to no other one. A route in the id, such as `us.` or `azure/`, holds in the same way. A text without a slash names no provider: with `near` it
  * can only be a model of `provider`.
  */
 export function findModel(usable: readonly AnyModel[], text: string, provider?: string, near = false): AnyModel {
@@ -82,8 +82,8 @@ export function findModel(usable: readonly AnyModel[], text: string, provider?: 
   const exact = open.filter((m) => m.id === text);
   if (exact.length) return preferred(exact, provider);
   const id = text.slice(slash + 1).toLowerCase();
-  const wanted = ROUTE.test(id) ? "" : loose(baseName(id));
-  const named = open.filter((m) => m.id.toLowerCase() === id || loose(baseName(m.id)) === wanted);
+  const wanted = ROUTE.test(id) || id.includes("/") ? "" : loose(baseName(id));
+  const named = open.filter((m) => loose(m.id) === loose(id) || loose(baseName(m.id)) === wanted);
   if (named.length) return preferred(named, provider);
   const partial = wanted ? open.filter((m) => loose(baseName(m.id)).includes(wanted)) : [];
   const names = [...new Map(partial.map((m) => [loose(baseName(m.id)), baseName(m.id)])).values()];

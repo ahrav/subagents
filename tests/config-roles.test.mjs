@@ -54,11 +54,29 @@ test("of two roles with one name the later place wins, and a project counts when
 });
 
 const host = (tools, skills = []) => ({ getAllTools: () => Object.entries(tools).map(([name, path]) => ({ name, sourceInfo: { path } })), getCommands: () => skills.map(([name, path]) => ({ name: `skill:${name}`, source: "skill", sourceInfo: { path } })) });
-const role = (tools, skills = []) => ({ tools, skills });
+const role = (tools, skills = [], ofUser = false) => ({ tools, skills, ofUser });
+
+test("a role file that does not read, says too little or names no level takes its name away", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-roles-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.mkdirSync(path.join(dir, "agents"));
+  const files = { worker: "---\ntools: read\ndescription: Reads only: no edits\n---\n", scout: "---\ntools: read\n---\n", reviewer: "---\ndescription: d\nthinking: huge\n---\n" };
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, "agents", `${name}.md`), text);
+  fs.mkdirSync(path.join(dir, "agents", "planner.md"));
+  const { roles, refused, problems } = loadRoles(dir, dir, false);
+  for (const [name, why] of [["worker", /worker\.md does not read: /], ["scout", /needs a description/], ["reviewer", /"huge" is not a level/], ["planner", /planner\.md does not read: EISDIR/]]) {
+    assert.ok(!roles.has(name), name);
+    assert.match(refused.get(name), why);
+  }
+  assert.equal(problems.length, 4);
+  assert.match(loadRoles("/dev/null", dir, false).problems[0], /^\/dev\/null\/agents does not read: ENOTDIR/);
+});
 
 test("tools bring the extension that provides them; unknown ones are named", () => {
   const plan = planTools(role(["read", "web", "gone", "wait_for"], ["s", "t"]), host({ read: "/override.ts", web: "/web.ts" }, [["s", "/s/SKILL.md"]]));
-  assert.deepEqual([plan.tools, plan.extensions, plan.missing, plan.skills], [["read", "web", "wait_for"], ["/web.ts"], ["gone", "skill t"], ["/s/SKILL.md"]]);
+  assert.deepEqual([plan.tools, plan.extensions, plan.missing, plan.skills], [["read", "web", "wait_for"], ["/override.ts", "/web.ts"], ["gone", "skill t"], ["/s/SKILL.md"]]);
+  const skills = (ofUser) => planTools(role(undefined, ["/x/SKILL.md"], ofUser), host({}));
+  assert.deepEqual([skills(true).skills, skills(false).skills, skills(false).missing], [["/x/SKILL.md"], [], ["skill /x/SKILL.md"]], "only the user's own role names a skill by its path");
 });
 
 test("an MCP tool brings the adapter, and the child is told to register that tool alone", () => {

@@ -31,6 +31,10 @@ test("a model is found by full name, id, base name or part, on the caller's prov
   assert.equal(findModel(all, "astra"), astra);
   const routes = ["openai/gpt-6", "azure/gpt-6"].map((id) => model("openrouter", id));
   assert.equal(findModel(routes, "openrouter/azure/gpt-6"), routes[1]);
+  assert.equal(findModel(routes, "openrouter/gpt-6"), routes[0]);
+  assert.throws(() => findModel([routes[0]], "openrouter/azure/gpt-6"), /unavailable here/);
+  const spelled = ["claude-opus-5-6", "claude-opus-5.6"].map((id) => model("anthropic", id));
+  assert.equal(findModel(spelled, "anthropic/claude-opus-5.6"), spelled[1]);
 });
 
 test("a name that fits several models, or none, is an error that lists names", () => {

@@ -94,9 +94,12 @@ export class Waits {
         const outcome = await ctx.executeTool("bash", { command }, { signal: either });
         wait.runs += 1;
         if (signal.aborted) return undefined;
+        // Its output so far counts too where the limit cut it.
         const text = (outcome.result.content as Array<{ type: string; text?: string }>).map((p) => p.text ?? "").join("\n").trim();
-        if (limit.signal.aborted) return `The time limit of ${minutes} minute(s) passed first, after ${wait.runs} run(s). Last output:`;
         wait.last = text;
+        if (limit.signal.aborted) return `The time limit of ${minutes} minute(s) passed first, in run ${wait.runs}, and the command was ended. Its output:`;
+        // A guard that blocks the command blocks it at each run.
+        if (outcome.isError && outcome.durationMs === undefined) return "The command did not run:";
         if (every === undefined) return outcome.isError ? "The command failed:" : "The command ended:";
         if (until === "success" && !outcome.isError) return `The command succeeded at run ${wait.runs}:`;
         if (until === "change" && first !== undefined && text !== first) return `The output changed at run ${wait.runs}:`;
