@@ -100,11 +100,14 @@ export function shorten(text: string, chars: number, where: string): string {
 
 /** Owns every child of one session, across `/reload`. `bind` gives it the live extension API; nothing else of it holds one. */
 export class Manager {
+  /** True once the user has opened the screen, which then needs no more pointing at. */
+  screenSeen = false;
   readonly inbox = new Inbox();
   readonly depth = depth();
   config: Config;
   problems: string[] = [];
   onChange: () => void = () => {};
+  private readonly listeners = new Set<() => void>();
   onUsage: (usage: Usage) => void = () => {};
   private readonly children = new Map<string, Child>();
   private readonly byName = new Map<string, string>();
@@ -525,7 +528,14 @@ export class Manager {
     else this.owed.push(write);
   }
 
+  /** Calls `listener` after each change of any child, until the returned function is called. */
+  listen(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
   private changed(): void {
     this.onChange();
+    for (const listener of this.listeners) listener();
   }
 }

@@ -3,7 +3,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil
 import { Type } from "typebox";
 import { installLadder } from "./ladder.ts";
 import { type Child, Manager } from "./manager.ts";
-import { Widget, describe, registerView, widgetRows } from "./view.ts";
+import { drawn, Strip, describe, registerView, strip, stripRows } from "./view.ts";
 import { EFFORTS, type Effort } from "./models.ts";
 import { REPORT_KEY, depth } from "./protocol.ts";
 import { Waits } from "./waits.ts";
@@ -37,6 +37,7 @@ function agentText(manager: Manager): string {
 function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
   pi.registerTool({
     name: "Agent",
+    ...drawn("Agent"),
     label: "Agent",
     description: agentText(manager),
     promptSnippet: "Start a subagent on a brief of its own",
@@ -86,6 +87,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
 
   pi.registerTool({
     name: "steer_subagent",
+    ...drawn("steer_subagent"),
     label: "Steer",
     description: "Send a subagent a message. A running one reads it at its next step; a finished one goes on in its session with it. mode now: drop its current step and read at once. mode stop: end it; its session can still be continued.",
     parameters: Type.Object({
@@ -104,6 +106,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
 
   pi.registerTool({
     name: "get_subagent_result",
+    ...drawn("get_subagent_result"),
     label: "Result",
     description: "Look at a subagent: what it is doing now, or its result. Without agent_id, list all. Results arrive by themselves; use this to check progress, to read one again, or with wait when nothing else can be done.",
     parameters: Type.Object({
@@ -122,6 +125,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager): void {
 function registerWait(pi: ExtensionAPI, waits: Waits): void {
   pi.registerTool({
     name: "wait_for",
+    ...drawn("wait_for"),
     label: "Wait",
     description:
       "Run a shell command without a model and be woken when it ends, with its output. The call returns at once; end your turn or go on. Use it for a long build, a timer (sleep 1800), or a check: with every, the command runs again every so many seconds until it succeeds (exit code 0) or, with until change, until its output differs from the first run.",
@@ -167,7 +171,7 @@ export default function subagents(pi: ExtensionAPI): void {
   let ui: ExtensionContext["ui"] | undefined;
   let reported = 0;
   let shown: string | undefined;
-  let widget: Widget | undefined;
+  let widget: Strip | undefined;
   let waits: Waits;
 
   const pending = (): number => manager.activeCount + waits.size + manager.inbox.size;
@@ -179,10 +183,9 @@ export default function subagents(pi: ExtensionAPI): void {
     }
     const parts = [manager.activeCount && `${manager.activeCount} subagent${manager.activeCount === 1 ? "" : "s"}`, waits.size && `${waits.size} wait${waits.size === 1 ? "" : "s"}`].filter(Boolean);
     const status = parts.length ? parts.join(", ") : undefined;
-    if (status !== shown) {
-      ui?.setStatus("subagents", (shown = status));
-      widget?.update();
-    }
+    // The strip says it in a terminal; the status line is for other front ends.
+    if (widget) widget.update();
+    else if (status !== shown) ui?.setStatus("subagents", (shown = status));
   };
   const report = (): void => {
     const count = pending();
@@ -194,11 +197,11 @@ export default function subagents(pi: ExtensionAPI): void {
 
   if (level < manager.config.maxDepth) registerAgentTools(pi, manager);
   registerWait(pi, waits);
-  if (level === 0) registerView(pi, manager, waits);
+  if (level === 0) registerView(pi, manager, waits, manager.config.key);
 
   pi.on("session_start", (event, ctx) => {
     ui = ctx.ui;
-    if (level === 0 && ctx.mode === "tui") widget = new Widget(ctx.ui, (theme) => widgetRows(manager.list(), waits.list(), theme));
+    if (level === 0 && ctx.mode === "tui") widget = new Strip(ctx.ui, () => manager.activeCount + waits.size > 0, (width, height, theme) => strip(manager.list(), waits.list(), width, stripRows(height), theme, manager.screenSeen ? "" : manager.config.key));
     manager.bind(pi, ctx);
     manager.onChange = show;
     if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));

@@ -3,6 +3,8 @@
 Subagents for [pi](https://pi.dev). A session hands a brief to a child, goes on working, and gets the child's answer as a
 message. Each child is a pi process of its own with a saved session.
 
+![The screen: subagents on the left, one run on the right with its strip of time and an opened test failure](docs/img/screen.png)
+
 This is an early version. The core works and is tested; `docs/design.md` lists what is planned.
 
 ## Install
@@ -22,7 +24,45 @@ Remove other packages that register a tool named `Agent` first.
 | `get_subagent_result` | See what a child is doing or read its result again. Without a name it lists all |
 | `wait_for` | Run a shell command without a model and wake up when it ends, succeeds, or changes its output |
 
-The four tools add about 4,100 characters to a session's tool text.
+The four tools add about 4,600 characters to a session's tool text.
+
+## Watching and reading
+
+While children work, a strip above the prompt shows what each one does. `alt+s` or `/subagents` opens the screen.
+
+- **The list** has the children at work first, then the ended ones, latest first.
+- **The run** shows every message, thought and tool call from the first to the last, and follows a child that is at
+  work. `enter` opens a step: the whole command and output, or the diff.
+- **The strip of time** above the run shows where the time went. `•` is the model, `━` a tool, `◆` a file change and `✗` a
+  failure. The heavy part is what is on screen. In fullscreen mode a click goes to that moment. Time in which nothing
+  ran is left out.
+
+| Key | Does |
+|---|---|
+| `↑` `↓`, `pgup` `pgdn`, `g` `G` | Move by step, by page, to the start or the end |
+| `enter` | Open or fold a step |
+| `/`, then `n` `N` | Find text, also in what tools printed |
+| `e` `E`, `w` `W` | Next or previous failure, or file change |
+| `s` | Send a message. A finished child goes on in its session |
+| `x` twice | Stop the child |
+| `tab` | Next child |
+| `a` | Start a child yourself, from the list |
+| `?` | All keys |
+
+From 104 columns on, list and run stand side by side. A narrower terminal shows one at a time.
+
+`/subagents` also takes `<name>`, `tell <name> <message>`, `stop <name>`, `run <role> <brief>` and `roles`.
+
+## Two model families
+
+A second family can catch what the first one misses.
+
+- `against: "<name>"` starts a child on another family than the one it checks.
+- `pair: true` runs one brief on two families that do not see each other. Both answers arrive together.
+- `resume` with `against` hands a finished child the other's answer, for one round of challenge.
+
+These calls fail when no second family is usable. The `reviewer` role prefers another family than your session's and
+says so when it finds none.
 
 ## Roles
 
@@ -32,6 +72,7 @@ The four tools add about 4,100 characters to a session's tool text.
 | `reviewer` | Checking another's work, on another model family | GPT-6.2 Astra, Claude Opus 5.6, Claude Fable 5.2 | max |
 | `researcher` | Finding things out, with sources | Claude Fable 5.2, Claude Opus 5.6, GPT-6.2 Astra | xhigh |
 | `judge` | Deciding between options | Claude Opus 5.6, GPT-6.2 Astra, Claude Fable 5.2 | xhigh |
+| `scout` | Looking one thing up | Claude Haiku 5.5, Claude Sonnet 5.6 | medium |
 
 The first model of the list that your session can use runs. With none of them, the child runs on your session's model and
 the answer to the call says so. When `enabledModels` is set, children use those models only.
@@ -40,13 +81,13 @@ A Markdown file in `~/.pi/agent/agents/` or, in a trusted project, `.pi/agents/`
 
 ```markdown
 ---
-name: scout
-description: Finds files and facts fast.
-model: claude-haiku-5-5
-thinking: medium
-tools: bash, read
+name: tester
+description: Writes the missing tests for a change.
+model: claude-sonnet-5-6
+thinking: high
+tools: bash, read, edit, write
 ---
-Answer the question in the brief. Give a file and line for each fact.
+Write tests for the change in the brief. Run them, and break the code once to see each one fail.
 ```
 
 `tools` also takes `mcp:server` and `mcp:server/tool` with
@@ -76,6 +117,7 @@ The model and level in a call win over the role's. A model that cannot run fails
 | `maxDepth` | 2 | Levels of children below the main session |
 | `extensions` | `"all"` | What a child loads: every installed extension, or a list of paths. A list makes children lighter. Extensions that a role's tools come from are added |
 | `stallMinutes` | 20 | A child whose model sends nothing for this long is stopped |
+| `key` | `"alt+s"` | Opens the screen. An empty text binds no key |
 | `models` | `[]` | Models to try after the role's own |
 | `roles` | `{}` | `{ "worker": { "model": "...", "thinking": "..." } }` |
 
@@ -91,6 +133,21 @@ work. Nearly all of it is pi's start.
 | 16 | 0.91 s | 1.12 s | 1.14 s | 207 ms | 146 MB |
 
 `npm run bench` measures this again.
+
+## Cost of the screen
+
+A run is read from its session file. What tools printed stays on disk until a step is opened, and a frame draws the
+steps it shows, so a frame costs the same in a short run and in a long one. Reading yields to the terminal every few
+milliseconds. Medians on generated runs, 100 by 40 cells, Node 26:
+
+| Session file | Steps | Open | Scroll and draw | Find in everything |
+|---|---|---|---|---|
+| 0.1 MB | 50 | 0.5 ms | under 0.01 ms | 0.5 ms |
+| 3.3 MB | 500 | 4 ms | under 0.01 ms | 5 ms |
+| 35 MB | 5,000 | 37 ms | under 0.01 ms | 46 ms |
+
+`npm run bench:ui` measures this again, also on a session file that you name. The screen has no timer while its child is
+at rest.
 
 ## Other extensions
 
