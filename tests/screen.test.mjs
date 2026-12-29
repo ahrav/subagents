@@ -255,3 +255,23 @@ test("paths are shown from the child's folder, or from home", () => {
   assert.equal(summarize("edit", { path: `${os.homedir()}/x.ts` }, "/w"), "~/x.ts");
   assert.equal(summarize("bash", { command: "ls /w/src" }, "/w"), "ls /w/src");
 });
+
+test("what is being written follows the last step, wrapped, and keeps to its share in a long run", async () => {
+  const live = { kind: "text", text: `First paragraph ${"goes on ".repeat(30)}\n\n**Last words**` };
+  const kid = child("kid", "running", { pass: { progress: { phase: "model", doing: "bash ls", unread: 0, live }, spent: { ...spent, turns: 0 }, watchLive: () => () => {} } });
+  const short = write("live.jsonl", says(T0, 1, uses("a", "bash", { command: "ls" })) + result("a", T0 + 5, 1, "x"));
+  const s = open([kid], { kid: short });
+  await until(() => s.draw().some((l) => l.includes("$ ls")), "the run");
+  const lines = s.draw().map((l) => stripVTControlCharacters(l).slice(33));
+  const at = lines.findIndex((l) => l.includes("$ ls"));
+  assert.match(lines[at + 2], /First paragraph goes on/);
+  assert.ok(lines.findIndex((l) => l.includes("Last words")) > at + 4);
+  s.screen.dispose();
+  live.text = "word\n\n".repeat(5000);
+  const long = write("live-long.jsonl", Array.from({ length: 80 }, (_, i) => says(T0 + i * 10, 1, uses(`c${i}`, "bash", { command: `echo ${i}` })) + result(`c${i}`, T0 + i * 10 + 5, 1, "x")).join(""));
+  const l = open([kid], { kid: long });
+  await until(() => l.draw().some((row) => row.includes("echo 79")), "the long run");
+  assert.equal(l.draw().length, 30);
+  assert.ok(l.draw().filter((row) => row.includes("$ echo")).length >= 16);
+  l.screen.dispose();
+});

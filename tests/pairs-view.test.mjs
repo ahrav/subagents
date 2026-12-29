@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callText, noticeText, resultText, strip } from "../src/view.ts";
+import { activity } from "../src/pass.ts";
 import { Session, agent, call, script, sleep, until } from "./support/session.mjs";
 
 async function run(name, options, body) {
@@ -95,4 +96,11 @@ test("calls name who and what for; results leave out what is meant for the model
   const back = { expanded: false, isError: false, keyHint: () => "ctrl+o to expand" };
   assert.equal(resultText("fix has started (worker, m, high).\nThe result will arrive as a message.\nA note.", back, t), "fix has started (worker, m, high).\nA note.");
   assert.equal(resultText("wait-1 is running. You will be woken.", back, t), "");
+});
+
+test("a child that thinks says so, with the last thing it did", () => {
+  assert.equal(activity({ phase: "tools", doing: "bash make" }), "bash make");
+  assert.equal(activity({ phase: "model", doing: "bash make" }), "thinking, after bash make");
+  assert.equal(activity({ phase: "model", doing: "" }), "thinking");
+  assert.equal(activity(undefined), "starting");
 });

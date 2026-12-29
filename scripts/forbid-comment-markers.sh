@@ -19,7 +19,7 @@ if [ "${1:-}" = "--staged" ]; then
   # beginning with `+`. `--no-prefix` keeps header paths directly usable;
   # `@@` supplies added-line numbers.
   status=0
-  diff=$(git diff --cached --text --no-ext-diff --no-textconv -U0 --no-color --no-prefix --output-indicator-new='>') || status=$?
+  diff=$(git diff --cached --text --no-ext-diff --no-textconv -U0 --no-color --no-prefix --output-indicator-new='>' -- . ':!*.png') || status=$?
   if [ "$status" -ne 0 ]; then
     report_tool_failure "git diff" "$status"
   fi

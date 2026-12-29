@@ -91,7 +91,8 @@ function toolBody(step: Step, transcript: Pick<Transcript, "output">, width: num
   return out.map((l) => `${paint.fg("dim", "│")} ${l}`);
 }
 
-function markdown(text: string, width: number): string[] {
+/** A message as pi draws it. */
+export function markdown(text: string, width: number): string[] {
   try {
     return [...new Markdown(clean(text), 0, 0, getMarkdownTheme()).render(width)];
   } catch {

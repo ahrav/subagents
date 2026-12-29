@@ -1,12 +1,14 @@
 import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, type Focusable, Input, type TUI, type TuiMouseEvent, type TuiMouseEventResult, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, type Focusable, Input, type TUI, type TuiMouseEvent, type TuiMouseEventResult, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { Child, Manager } from "./manager.ts";
 import { baseName } from "./models.ts";
+import { activity } from "./pass.ts";
 import { Reader, type Row } from "./reader.ts";
-import { age, clean, ends, oneLine } from "./steps.ts";
+import { age, clean, ends, markdown, oneLine } from "./steps.ts";
 import { type Cell, type Ribbon, Transcript, ribbon } from "./transcript.ts";
 
 const TICK_MS = 1000;
+const LIVE_CHARS = 8_000;
 
 export interface Layout {
   /** Columns of the list, or 0 when the run has the whole width. */
@@ -394,7 +396,7 @@ export class Screen implements Component, Focusable {
       }
       const { mark, colour } = STATE[child.state];
       const chosen = child.id === this.chosen;
-      const doing = child.state === "running" ? (child.pass?.progress.phase === "waiting" ? "waiting" : (child.pass?.progress.doing ?? "")) : child.label;
+      const doing = child.state === "running" ? activity(child.pass?.progress) : child.label;
       const name = pad(truncateToWidth(child.name, names, "…"), names);
       const time = child.state === "queued" ? "" : age((child.endedAt ?? Date.now()) - child.startedAt);
       const about = width >= names + 24 ? ` ${theme.fg("dim", oneLine(doing || child.label))}` : "";
@@ -419,7 +421,9 @@ export class Screen implements Component, Focusable {
     const live = this.renderLive(child, width);
     const at = lines.length;
     let ribbonRow = -1;
-    const rows = view ? view.reader.render(width - 2, Math.max(1, height - at - live.length), now) : [];
+    // What is being written follows the last step. It has a third of the height, and the room that a short run leaves free.
+    const kept = Math.min(live.length, Math.max(1, Math.floor((height - at) / 3)));
+    const rows = view ? view.reader.render(width - 2, Math.max(1, height - at - kept), now) : [];
     if (view && head > 1) {
       ribbonRow = head === 4 ? 2 : 1;
       lines[ribbonRow] = this.renderRibbon(view, child, width, now);
@@ -431,8 +435,8 @@ export class Screen implements Component, Focusable {
       lines.push(`${bar} ${row.text}`);
     }
     if (rows.length === 0) lines.push(theme.fg("dim", child.state === "queued" ? "  It starts when a place is free." : child.state === "running" ? "  It is starting." : "  Its session file is gone."));
-    while (lines.length < height - live.length) lines.push("");
-    lines.push(...live);
+    const free = height - lines.length;
+    if (live.length && free > 0) lines.push(...(live.length > free ? ["", ...live.slice(live.length - free + 1)] : live));
     return { lines, rows, at, ribbon: ribbonRow };
   }
 
@@ -448,7 +452,7 @@ export class Screen implements Component, Focusable {
     if (head === 1) return [first];
     if (head === 2) return [first, ""];
     const turns = child.spent.turns + (child.pass?.spent.turns ?? 0);
-    const second = [child.role, model, ran?.effort ?? child.effort, `${turns} turns`, child.passes > 1 ? `pass ${child.passes}` : "", child.error ? theme.fg("error", oneLine(child.error)) : ""].filter(Boolean).join(" · ");
+    const second = [child.role, model, ran?.effort ?? child.effort, `${turns} turn${turns === 1 ? "" : "s"}`, child.passes > 1 ? `pass ${child.passes}` : "", child.error ? theme.fg("error", oneLine(child.error)) : ""].filter(Boolean).join(" · ");
     return [first, truncateToWidth(`  ${theme.fg("dim", second)}`, width, "…"), "", theme.fg("borderMuted", "─".repeat(width))];
   }
 
@@ -486,9 +490,12 @@ export class Screen implements Component, Focusable {
     const reader = this.views.get(child.id)?.reader;
     if (!progress || progress.phase !== "model" || !reader?.follow) return [];
     const live = progress.live;
-    if (!live) return [theme.fg("dim", "  · the model is at work")];
-    const lines = clean(live.text).trimEnd().split("\n").slice(-3);
-    return lines.map((l) => `  ${theme.fg(live.kind === "text" ? "text" : "thinkingText", truncateToWidth(l.length > width ? `…${l.slice(-(width - 4))}` : l, width - 2, ""))}`);
+    if (!live) return ["", theme.fg("dim", "  • the model is at work")];
+    // The last few thousand characters fill any window, so a long answer costs no more than a short one.
+    let text = live.text.slice(-LIVE_CHARS);
+    if (text.length < live.text.length) text = text.slice(text.indexOf("\n\n") + 1);
+    if (live.kind === "text") return ["", ...markdown(text.trim(), width - 2).map((l) => `  ${l}`)];
+    return ["", ...wrapTextWithAnsi(clean(text).trim(), width - 2).map((l) => `  ${theme.fg("thinkingText", l)}`)];
   }
 
   private renderHelp(width: number): string[] {

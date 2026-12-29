@@ -3,6 +3,7 @@ import { type TUI, Text, truncateToWidth, visibleWidth } from "@earendil-works/p
 import { NOTICE } from "./inbox.ts";
 import type { Child, Manager } from "./manager.ts";
 import { baseName } from "./models.ts";
+import { activity } from "./pass.ts";
 import { openScreen } from "./screen.ts";
 import { age, ends, oneLine } from "./steps.ts";
 import type { Waits } from "./waits.ts";
@@ -14,9 +15,8 @@ const modelName = (ref: string): string => baseName(ref.slice(ref.indexOf("/") +
 
 /** One line about a child, for the list tool and the command. */
 export function describe(child: Child): string {
-  const doing = child.pass?.progress.doing;
   const ran = child.ran ?? child;
-  return `${child.name}: ${child.state}, ${age((child.endedAt ?? Date.now()) - child.startedAt)}, ${child.role}, ${modelName(ran.model)} ${ran.effort}. ${child.label}${doing ? `. Now: ${doing}` : ""}`;
+  return `${child.name}: ${child.state}, ${age((child.endedAt ?? Date.now()) - child.startedAt)}, ${child.role}, ${modelName(ran.model)} ${ran.effort}. ${child.label}${child.pass ? `. Now: ${activity(child.pass.progress)}` : ""}`;
 }
 
 /** How many rows the strip may take: a small terminal keeps its rows for the conversation. */
@@ -36,10 +36,8 @@ export function strip(children: readonly Child[], waits: readonly string[], widt
   if (rows === 1 && total > 1) return [ends(`${theme.fg("accent", "●")} ${[count(running.length, "at work"), count(queued, "in line"), count(waits.length, waits.length === 1 ? "wait" : "waits")].filter(Boolean).join(", ")}`, hint, width)];
   const names = Math.min(24, Math.floor(width / 3), Math.max(0, ...running.map((c) => visibleWidth(c.name))));
   const lines = running.map((c) => {
-    const { phase, doing } = c.pass?.progress ?? { phase: "starting", doing: "" };
-    const now = phase === "waiting" ? "waiting" : phase === "starting" ? "starting" : doing || "thinking";
     const name = truncateToWidth(c.name, names, "…");
-    return ends(`${theme.fg("accent", "●")} ${name}${" ".repeat(names - visibleWidth(name))}  ${theme.fg("dim", oneLine(now))}`, theme.fg("dim", age(Date.now() - c.startedAt)), width);
+    return ends(`${theme.fg("accent", "●")} ${name}${" ".repeat(names - visibleWidth(name))}  ${theme.fg("dim", oneLine(activity(c.pass?.progress)))}`, theme.fg("dim", age(Date.now() - c.startedAt)), width);
   });
   lines.push(...waits.map((w) => truncateToWidth(theme.fg("dim", `◷ ${oneLine(w)}`), width, "…")));
   const shown = lines.length + (queued ? 1 : 0) > rows ? lines.slice(0, rows - 1) : lines;

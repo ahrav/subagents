@@ -96,6 +96,14 @@ const WATCH_MS = 15_000;
  * One pass of one child: from its process start to the moment the child has settled with nothing left that would wake it.
  * `onEnd` runs once, after the process has gone.
  */
+/** What a child does now, in a few words. While the model works, the last tool call says how far it is. */
+export function activity(progress: Pick<Progress, "phase" | "doing"> | undefined): string {
+  if (!progress || progress.phase === "starting") return "starting";
+  if (progress.phase === "waiting") return "waiting";
+  if (progress.phase === "tools" && progress.doing) return progress.doing;
+  return progress.doing ? `thinking, after ${progress.doing}` : "thinking";
+}
+
 export class Pass {
   readonly spent: Spent = { turns: 0, usage: noUsage() };
   readonly progress: Progress = { phase: "starting", doing: "", unread: 0 };
