@@ -73,7 +73,7 @@ says so when it finds none.
 | `researcher` | Finding things out, with sources | Claude Fable 5.2, Claude Opus 5.6, GPT-6.2 Astra | xhigh |
 | `judge` | Deciding between options | Claude Opus 5.6, GPT-6.2 Astra, Claude Fable 5.2 | xhigh |
 | `scout` | Looking one thing up | Claude Haiku 5.5, Claude Sonnet 5.6 | medium |
-| `general-purpose` | Briefs and skills that ask for it by name. It has the tools of a new session | Your session's model | Your session's level |
+| `general-purpose` | Briefs and skills that ask for it by name. It has the tools of a new session and starts no subagent | Your session's model | Your session's level |
 
 The first model of the list that your session can use runs. With none of them, the child runs on your session's model and
 the answer to the call says so. When `enabledModels` is set, children use those models only.
@@ -95,6 +95,12 @@ Write tests for the change in the brief. Run them, and break the code once to se
 `tools` also takes `mcp:server` and `mcp:server/tool` with
 [pi-mcp-adapter](https://www.npmjs.com/package/pi-mcp-adapter), and `skills` takes skill names or paths.
 
+`delegates: false` keeps the `Agent` tools out of a role without a `tools` list.
+
+A role file with `enabled: false`, `disallowed_tools`, `isolated` or `max_turns` gives no role, and takes the name from the
+places before it. These keys bound a role in other packages and have no effect here. The start of the session and a call
+for the role say why.
+
 The model and level in a call win over the role's. A model that cannot run fails the call.
 
 `Agent` refuses `schedule`, `isolated` and `max_turns`, which other packages take, and its answer names the way to do each
@@ -104,6 +110,8 @@ here.
 
 - A child succeeds when its last message stopped by itself and holds text. Anything else is a failure. The failure
   carries the text so far and the path of the session, and a message to the child continues it.
+- A child is trusted in your session's own folder. In another one it is trusted where pi's list of trusted folders or
+  `defaultProjectTrust` says so.
 - A result arrives at the end of the current tool step, before the session settles, or at once when it is idle. Results
   that are ready together arrive together. After Escape they wait for your next message.
 - `/reload` leaves children running. Quitting stops them, and a later run of the session can continue them.

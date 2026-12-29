@@ -10,8 +10,8 @@ import { type Outcome, Pass, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
 import { DEPTH_ENV, ENDED_EVENT, type Ended, ROLES_EVENT, addUsage, depth, noUsage } from "./protocol.ts";
-import { type Role, loadRoles } from "./roles.ts";
-import { planTools } from "./tools.ts";
+import { type Role, type Roles, loadRoles } from "./roles.ts";
+import { AGENT_TOOLS, planTools } from "./tools.ts";
 
 const ENTRY = "subagents";
 const RESULT_CHARS = 10_000;
@@ -158,7 +158,7 @@ export class Manager {
     }
   }
 
-  roles(): { roles: Map<string, Role>; problems: string[] } {
+  roles(): Roles {
     const { ctx } = this;
     const dirs: string[] = [];
     this.pi?.events.emit(ROLES_EVENT, dirs);
@@ -351,8 +351,9 @@ export class Manager {
   }
 
   private role(name: string): Role {
-    const { roles } = this.roles();
+    const { roles, refused } = this.roles();
     const role = roles.get(name);
+    if (!role && refused.has(name)) throw new Error(refused.get(name));
     if (!role) throw new Error(`No role is called "${name}". Roles: ${[...roles.keys()].join(", ")}.`);
     return role;
   }
@@ -451,12 +452,13 @@ export class Manager {
     if (this.config.extensions !== "all") args.push("--no-extensions");
     for (const file of extensions) args.push("-e", file);
     if (plan.tools) args.push(...(plan.tools.length ? ["--tools", plan.tools.join(",")] : ["--no-tools"]));
+    if (!role.delegates) args.push("--exclude-tools", AGENT_TOOLS.join(","));
     if (role.skills !== "all") args.push("--no-skills");
     for (const file of plan.skills) args.push("--skill", file);
     if (!role.projectContext) args.push("--no-context-files");
     if (role.prompt) args.push(role.promptMode === "replace" ? "--system-prompt" : "--append-system-prompt", role.prompt);
-    const inside = path.relative(ctx.cwd, child.cwd);
-    if (ctx.isProjectTrusted() && !inside.startsWith("..") && !path.isAbsolute(inside)) args.push("--approve");
+    // This session's trust is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
+    if (ctx.isProjectTrusted() && fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push("--approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     return { args, cwd: child.cwd, env, stallMs: this.config.stallMinutes * 60_000 };

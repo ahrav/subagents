@@ -62,7 +62,8 @@ The design follows a review of how subagent tools were used across a large set o
     `max_turns`, and names the way to do it here.
 13. Of two role files with one name, the later place wins: packaged, other
     packages, user, `.agents/agents`, `.pi/agents`. The last two count in a
-    trusted project.
+    trusted project. A file with a bound that has no effect here takes the name away.
+14. A child gets the session's trust in the session's own folder alone.
 
 ## Plan
 

@@ -19,8 +19,27 @@ export interface Role {
   projectContext: boolean;
   /** `replace` makes the role text the whole system prompt; `append` adds it to pi's. */
   promptMode: "replace" | "append";
+  /** False keeps the `Agent` tools out of the child, so it does its work itself. */
+  delegates: boolean;
   prompt: string;
   file: string;
+}
+
+/** Keys by which role files of other packages bound a role, each with the way to do that here. A role never runs without its bound. */
+const BOUNDS: ReadonlyArray<readonly [key: string, way: string]> = [
+  ["disallowed_tools", "Name the tools that it may use under tools."],
+  ["disallowedTools", "Name the tools that it may use under tools."],
+  ["isolated", "Give it a short tools list."],
+  ["max_turns", "Put the limit into its text."],
+];
+
+/** Thrown for a role that must not run. Its name is then taken from the roles of the earlier places too. */
+class Refused extends Error {
+  readonly role: string;
+  constructor(role: string, message: string) {
+    super(message);
+    this.role = role;
+  }
 }
 
 export const PACKAGED = fileURLToPath(new URL("../agents", import.meta.url));
@@ -32,6 +51,10 @@ export function parseRole(text: string, file: string): Role {
   const { frontmatter, body } = parseFrontmatter<Record<string, unknown>>(text);
   const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : path.basename(file, ".md");
   if (typeof frontmatter.description !== "string" || !frontmatter.description) throw new Error(`${file}: a role needs a description`);
+  if (frontmatter.enabled === false || frontmatter.enabled === "false") throw new Refused(name, `${file}: the role "${name}" is turned off by enabled: false.`);
+  // An empty value, `none`, `false` and 0 set no bound.
+  const bound = BOUNDS.find(([key]) => !["", "none", "false", "0"].includes(String(frontmatter[key] ?? "").trim()));
+  if (bound) throw new Refused(name, `${file}: the role "${name}" does not run, since ${bound[0]} has no effect here. ${bound[1]}`);
   const role: Role = {
     name,
     description: frontmatter.description.replace(/\s+/g, " ").trim(),
@@ -39,6 +62,7 @@ export function parseRole(text: string, file: string): Role {
     skills: frontmatter.skills === true || frontmatter.skills === "all" ? "all" : list(frontmatter.skills),
     projectContext: frontmatter.inheritProjectContext !== false,
     promptMode: frontmatter.prompt_mode === "replace" ? "replace" : "append",
+    delegates: frontmatter.delegates !== false,
     prompt: body.trim(),
     file,
   };
@@ -53,7 +77,14 @@ export function parseRole(text: string, file: string): Role {
   return role;
 }
 
-function readDir(dir: string, into: Map<string, Role>, problems: string[]): void {
+/** The roles by name, those that must not run by name with the reason, and a line for each file that gives none. */
+export interface Roles {
+  roles: Map<string, Role>;
+  refused: Map<string, string>;
+  problems: string[];
+}
+
+function readDir(dir: string, { roles, refused, problems }: Roles): void {
   let names: string[];
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(".md")).sort();
@@ -64,9 +95,13 @@ function readDir(dir: string, into: Map<string, Role>, problems: string[]): void
     const file = path.join(dir, name);
     try {
       const role = parseRole(fs.readFileSync(file, "utf8"), file);
-      into.set(role.name, role);
+      roles.set(role.name, role);
+      refused.delete(role.name);
     } catch (error) {
       problems.push((error as Error).message);
+      if (!(error instanceof Refused)) continue;
+      roles.delete(error.role);
+      refused.set(error.role, error.message);
     }
   }
 }
@@ -75,11 +110,9 @@ function readDir(dir: string, into: Map<string, Role>, problems: string[]): void
  * A project role replaces a user role of the same name. A user role replaces one that another package brings, and that one replaces a role of this package.
  * A project keeps roles in `.agents/agents`, which other agent tools read too, and in pi's own directory, which wins.
  */
-export function loadRoles(agentDir: string, cwd: string, trusted: boolean, fromPackages: readonly string[] = []): { roles: Map<string, Role>; problems: string[] } {
-  const roles = new Map<string, Role>();
-  const problems: string[] = [];
-  for (const dir of [PACKAGED, ...fromPackages]) readDir(dir, roles, problems);
-  readDir(path.join(agentDir, "agents"), roles, problems);
-  if (trusted) for (const dir of [".agents", CONFIG_DIR_NAME]) readDir(path.join(cwd, dir, "agents"), roles, problems);
-  return { roles, problems };
+export function loadRoles(agentDir: string, cwd: string, trusted: boolean, fromPackages: readonly string[] = []): Roles {
+  const into: Roles = { roles: new Map(), refused: new Map(), problems: [] };
+  for (const dir of [PACKAGED, ...fromPackages, path.join(agentDir, "agents")]) readDir(dir, into);
+  if (trusted) for (const dir of [".agents", CONFIG_DIR_NAME]) readDir(path.join(cwd, dir, "agents"), into);
+  return into;
 }
