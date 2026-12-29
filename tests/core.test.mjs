@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { piCommand } from "../src/process.ts";
+import { freeId } from "../src/manager.ts";
+import { extensionFlags, isPi, piCommand } from "../src/process.ts";
 import { Session, agent, alive, call, entry, pi, run, script, sleep, until } from "./support/session.mjs";
 
 const RELOAD = `import * as fs from "node:fs"; export default (pi) => {
@@ -12,13 +14,33 @@ const RELOAD = `import * as fs from "node:fs"; export default (pi) => {
 };`;
 const childText = (s) => s.requests(1).map((r) => r.last);
 
-test("a child starts from the session's entry script where that is pi's, and from PATH where another program runs pi inside", (t) => {
+test("a child starts from the pi that runs the session, also where another program runs that pi inside", (t) => {
   const own = process.argv[1];
-  t.after(() => (process.argv[1] = own));
-  process.argv[1] = pi;
-  assert.deepEqual(piCommand(["x"]), { command: process.execPath, args: [pi, "x"] });
-  process.argv[1] = path.resolve(import.meta.filename);
-  assert.deepEqual(piCommand(["x"]), { command: "pi", args: ["x"] });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-program-"));
+  t.after(() => ((process.argv[1] = own), fs.rmSync(dir, { recursive: true })));
+  const from = (script) => ((process.argv[1] = script), [isPi(), piCommand(["x"])]);
+  assert.deepEqual(from(pi), [true, { command: process.execPath, args: [pi, "x"] }]);
+  const home = path.resolve(path.dirname(pi), "..");
+  const { bin } = JSON.parse(fs.readFileSync(path.join(home, "package.json"), "utf8"));
+  const inside = [false, { command: process.execPath, args: [path.join(fs.realpathSync(home), bin.pi), "x"] }];
+  // A package with a command `pi` of its own is another program all the same.
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ bin: { pi: "other.js" } }));
+  fs.writeFileSync(path.join(dir, "program.js"), "");
+  assert.deepEqual(from(path.join(dir, "program.js")), inside);
+  assert.deepEqual(from(undefined), inside);
+});
+
+test("the files of a command line get their whole path, also when they are gone, and packages keep their name", () => {
+  assert.deepEqual(extensionFlags(["-e", "gone.ts", "x", "--extension", "/a/b.ts", "-e", "npm:some", "-e"]), { files: [path.resolve("gone.ts"), "/a/b.ts", "npm:some"], alone: false });
+  for (const flag of ["-ne", "--no-extensions"]) assert.ok(extensionFlags([flag]).alone);
+});
+
+test("a new child takes the id of no session that is there", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-ids-"));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.writeFileSync(path.join(dir, "2026_kid-a.jsonl"), "");
+  const words = ["a", "b", "c"];
+  assert.equal(freeId("kid", dir, new Set(["kid-b"]), () => words.shift()), "kid-c");
 });
 
 await run("a background result arrives once, by itself, with its cost", {}, async (s) => {
@@ -72,6 +94,18 @@ await run("steering reaches a child at its next step", {}, async (s) => {
   assert.ok(childText(s).some((t) => t.includes("also look left")));
 });
 
+await run("a message to a child that is still starting comes behind its brief", {}, async (s) => {
+  await s.prompt(agent(script({ text: "first", delayMs: 500 }, { text: "second" }), { name: "kid" }), call("steer_subagent", { agent_id: "kid", message: "also look left" }), { text: "ok" });
+  await until(() => s.notices().length === 1, "the result");
+  assert.match(s.results("steer_subagent")[0].text, /reads the message at its next step/);
+  assert.match(s.notices()[0], /state="done"/);
+  const file = fs.readdirSync(s.agentDir, { recursive: true }).find((f) => /_kid-[0-9a-f]+\.jsonl$/.test(f));
+  const given = fs.readFileSync(path.join(s.agentDir, file), "utf8").split("\n").filter((l) => l.includes('"role":"user"')).map((l) => JSON.stringify(JSON.parse(l).message.content));
+  assert.equal(given.length, 2);
+  assert.match(given[0], /SCRIPT:/);
+  assert.match(given[1], /also look left/);
+});
+
 await run("mode now cuts the current step short", {}, async (s) => {
   await s.prompt(agent(script(call("bash", { command: "sleep 60" })), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
@@ -81,6 +115,7 @@ await run("mode now cuts the current step short", {}, async (s) => {
   await until(() => s.notices().length === 1, "the result");
   assert.ok(Date.now() - from < 8000);
   assert.match(s.notices()[0], /state="done"[^]*turned round/);
+  s.errors = 1;
 });
 
 await run("a message to a finished child goes on in its session", {}, async (s) => {
@@ -128,10 +163,13 @@ await run("stop ends the child and everything it started", {}, async (s) => {
   await s.prompt(agent(script(call("bash", { command: `sleep 300 & echo $! > ${pidFile}; wait` })), { name: "kid" }), { text: "ok" });
   const pid = Number(await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").trim(), "the grandchild"));
   assert.ok(alive(pid));
+  const from = Date.now();
   await s.prompt(call("steer_subagent", { agent_id: "kid", message: "no longer needed", mode: "stop" }), { text: "ok" });
   await s.settled(2);
   assert.match(s.results("steer_subagent")[0].text, /state="stopped"[^]*no longer needed/);
   await until(() => !alive(pid), "the grandchild's end", 7000);
+  assert.ok(Date.now() - from < 4500, "the first signal ended it: the second one comes five seconds later");
+  s.ends = 1;
   assert.equal(s.notices().length, 0);
 });
 
@@ -156,6 +194,7 @@ await run("after an abort, results wait for the user's next message", {}, async 
   await s.prompt(agent(script({ text: "late news", delayMs: 800 })), { hang: true });
   await until(() => s.requests(0).length === 2, "the hanging request");
   await s.rpc({ type: "abort" });
+  s.broken = 1;
   await s.settled(1);
   await sleep(2500);
   assert.equal(s.requests(1).length, 1);
@@ -189,6 +228,7 @@ await test("a child ends when its parent is killed", { timeout: 60_000 }, async 
   assert.ok(alive(pid));
   await s.kill();
   await until(() => !alive(pid), "the child's end", 10_000);
+  s.ends = 1;
   await s.stop();
 });
 
@@ -199,6 +239,7 @@ await test("quitting stops children, and the next run of the session can continu
   await until(() => s.requests(1).length === 1, "the child's first request");
   const { pid } = s.requests(1)[0];
   assert.ok(alive(pid));
+  s.ends = 1;
   await s.stop({ keep: true });
   await until(() => !alive(pid), "the child's end", 7000);
   s = Session.start({ dir: s.dir, args: ["--continue"] });
@@ -209,6 +250,7 @@ await test("quitting stops children, and the next run of the session can continu
   const kids = fs.readdirSync(s.agentDir, { recursive: true }).filter((f) => /_kid-[0-9a-f]+\.jsonl$/.test(f));
   assert.equal(kids.length, 1);
   assert.match(fs.readFileSync(path.join(s.agentDir, kids[0]), "utf8"), /sleep 300[^]*continued/);
+  s.ends = 1;
   await s.stop();
 });
 

@@ -1,12 +1,25 @@
 // The provider `scripted` answers from a script inside the conversation. The last user or custom message that holds
 // `SCRIPT:<json>` sets the steps, and the count of assistant messages after it picks the step. Past the last step it says "DONE".
 // A step is { text?, tools?: [{ name, arguments }], delayMs?, error?, times?, stop?, hang? }. `times` limits `error` to the first requests of the process.
-// Each request is appended to SCRIPT_LOG.
+// Each request is appended to SCRIPT_LOG, with what the conversation so far has of failed calls (`errors`), of calls without a result (`missing`) and of
+// lines on a child's extensions and process (`faults`). With SCRIPT_SECOND a provider `second` answers in the same way.
 import * as fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
 const zero = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+export const FAULT = /^(An extension of its session failed .*|Its answer is whole, and its process then ended .*)$/gm;
 const textOf = (m: any): string => (typeof m.content === "string" ? m.content : (m.content ?? []).map((p: any) => p.text ?? "").join("\n"));
+
+function troubles(messages: any[]) {
+  const results = messages.filter((m) => m.role === "toolResult");
+  const asked = messages.flatMap((m) => (m.role === "assistant" && Array.isArray(m.content) ? m.content.filter((p: any) => p.type === "toolCall").map((p: any) => p.id) : []));
+  const answered = new Set(results.map((m) => m.toolCallId));
+  return {
+    errors: results.filter((m) => m.isError).map((m) => [m.toolCallId, textOf(m).slice(0, 200)]),
+    missing: asked.filter((id) => !answered.has(id)),
+    faults: messages.filter((m) => m.role !== "assistant").flatMap((m) => textOf(m).match(FAULT) ?? []),
+  };
+}
 
 function scriptIn(text: string): any[] | undefined {
   const at = text.indexOf("SCRIPT:");
@@ -18,12 +31,12 @@ function scriptIn(text: string): any[] | undefined {
 export default function (pi: any) {
   let failures = 0;
   const model = (id: string, reasoning = true) => ({ id, name: id, reasoning, input: ["text"], cost: zero(), contextWindow: 200_000, maxTokens: 8000, thinkingLevelMap: { xhigh: "xhigh" } });
-  pi.registerProvider("scripted", {
-    name: "scripted",
+  const provider = (name: string, models: any[]) => pi.registerProvider(name, {
+    name,
     apiKey: "x",
     baseUrl: "http://127.0.0.1:9",
     api: "scripted",
-    models: [model("claude-one"), model("claude-two"), model("gpt-one"), model("plain")],
+    models,
     streamSimple(m: any, context: any, options: any) {
       const stream = createAssistantMessageEventStream();
       let steps: any[] = [];
@@ -39,10 +52,10 @@ export default function (pi: any) {
       const last = context.messages.at(-1);
       const system = context.messages.find((x: any) => x.role === "system");
       if (process.env.SCRIPT_LOG) {
-        const entry = { at: Date.now(), pid: process.pid, depth: Number(process.env.PI_SUBAGENTS_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
+        const entry = { at: Date.now(), pid: process.pid, depth: Number(process.env.PI_SUBAGENTS_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), ...troubles(context.messages), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
         fs.appendFileSync(process.env.SCRIPT_LOG, `${JSON.stringify(entry)}\n`);
       }
-      const message: any = { role: "assistant", content: [], api: "scripted", provider: "scripted", model: m.id, usage: { ...zero(), input: 10, output: 5, totalTokens: 15, cost: { ...zero(), total: 0.01 } }, stopReason: "stop", timestamp: Date.now() };
+      const message: any = { role: "assistant", content: [], api: "scripted", provider: m.provider, model: m.id, usage: { ...zero(), input: 10, output: 5, totalTokens: 15, cost: { ...zero(), total: 0.01 } }, stopReason: "stop", timestamp: Date.now() };
       const fail = (reason: string, error?: string) => {
         message.stopReason = reason;
         if (error) message.errorMessage = error;
@@ -59,7 +72,7 @@ export default function (pi: any) {
           stream.push({ type: "text_end", contentIndex, content: step.text, partial: message });
         }
         for (const [n, tool] of (step.tools ?? []).entries()) {
-          const toolCall = { type: "toolCall", id: `call_${Date.now()}_${index}_${n}`, name: tool.name, arguments: tool.arguments };
+          const toolCall = { type: "toolCall", id: `call_${process.pid}_${Date.now()}_${index}_${n}`, name: tool.name, arguments: tool.arguments };
           const contentIndex = message.content.push(toolCall) - 1;
           stream.push({ type: "toolcall_start", contentIndex, partial: message });
           stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: message } as any);
@@ -75,4 +88,6 @@ export default function (pi: any) {
       return stream;
     },
   });
+  provider("scripted", [model("claude-one"), model("claude-two"), model("gpt-one"), model("plain")]);
+  if (process.env.SCRIPT_SECOND) provider("second", [model("gemini-one"), model("grok-one")]);
 }

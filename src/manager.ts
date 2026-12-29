@@ -9,9 +9,9 @@ import { type Config, loadConfig } from "./config.ts";
 import { JsonlReader } from "./jsonl.ts";
 import { type Outcome, Pass, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
-import { extensionFlags } from "./process.ts";
+import { extensionFlags, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
-import { DEPTH_ENV, ENDED_EVENT, type Ended, ROLES_EVENT, addUsage, depth, noUsage } from "./protocol.ts";
+import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, PARENT_ENV, ROLES_EVENT, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
@@ -20,6 +20,8 @@ const ENTRY = "subagents";
 const RESULT_CHARS = 10_000;
 const QUIT_WAIT_MS = 3000;
 const SELF = fileURLToPath(new URL("./index.ts", import.meta.url));
+/** What this session was told about extensions, read while its files are where pi found them. Another program that runs pi inside has a command line of its own. */
+const GIVEN = isPi() ? extensionFlags(process.argv.slice(2)) : undefined;
 
 /** What the session file keeps about a child, enough to resume it later. */
 export interface Saved {
@@ -29,6 +31,8 @@ export interface Saved {
   role: string;
   model: string;
   effort: Effort;
+  /** True where only the user's list of models brought the child to its provider: not the session's, and named by no call, setting or role file of the user. */
+  listed?: boolean;
   cwd: string;
   /** Directory of the child's session file. */
   dir: string;
@@ -54,7 +58,7 @@ export interface Child extends Saved {
   ran?: { model: string; effort: string };
   /** True once the result has gone to the inbox or to a caller. */
   told?: boolean;
-  /** What extensions of the child's session threw in the last pass, in one line. */
+  /** What extensions of the child's session threw in the last pass, and how its process ended where that was no clean end. */
   faults?: string | undefined;
   /** The answer of the last pass, while this process remembers it. */
   text?: string;
@@ -78,6 +82,8 @@ export interface LaunchRequest {
   against?: string;
   /** Starts two children with this brief on two model families. */
   pair?: boolean;
+  /** The id of the tool call. */
+  call?: string;
 }
 
 export interface Launched {
@@ -86,9 +92,20 @@ export interface Launched {
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, spent, twin } = c;
-  return { id, name, label, role, model, effort, cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), spent, ...(twin === undefined ? {} : { twin }) };
+  const { id, name, label, role, model, effort, listed, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, spent, twin } = c;
+  return { id, name, label, role, model, effort, ...(listed ? { listed } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), spent, ...(twin === undefined ? {} : { twin }) };
 };
+
+/** An id that no child in `known` and no session in `dir` has: a child with the id of another would go on in that one's session. */
+export function freeId(slug: string, dir: string, known: { has(id: string): boolean }, random = (): string => randomBytes(3).toString("hex")): string {
+  const there = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  for (;;) {
+    const id = `${slug}-${random()}`;
+    if (!known.has(id) && !there.some((name) => name.endsWith(`_${id}.jsonl`))) return id;
+  }
+}
+
+export const refTo = ({ id, name, state, passes }: Child): ChildRef => ({ id, name, state, pass: passes + (state === "queued" ? 1 : 0) });
 
 const digest = (brief: string): string => createHash("sha256").update(brief.trim()).digest("hex");
 
@@ -148,6 +165,7 @@ interface Choice {
   model: AnyModel;
   effort: Effort;
   notes: string[];
+  listed: boolean;
 }
 
 const familyOfRef = (ref: string): string => familyOf({ id: ref.slice(ref.indexOf("/") + 1) });
@@ -166,6 +184,8 @@ export class Manager {
   readonly inbox = new Inbox();
   readonly depth = depth();
   config: Config;
+  /** Why no child may start, where the settings do not say which extensions it may load. */
+  private blocked: string | undefined;
   problems: string[] = [];
   onChange: () => void = () => {};
   private readonly listeners = new Set<() => void>();
@@ -177,19 +197,23 @@ export class Manager {
   /** What a child that ended during a reload still has to write to the session. */
   private owed: Array<(pi: ExtensionAPI) => void> = [];
   private ctx: ExtensionContext | undefined;
+  /** Where children keep their sessions while the main session keeps none. */
+  private scratch: string | undefined;
 
   constructor(agentDir: string) {
     this.agentDir = agentDir;
-    const { config, problems } = loadConfig(agentDir);
+    const { config, problems, blocked } = loadConfig(agentDir);
     this.config = config;
+    this.blocked = blocked;
     this.problems = problems;
   }
 
   bind(pi: ExtensionAPI, ctx: ExtensionContext): void {
     this.pi = pi;
     this.ctx = ctx;
-    const { config, problems } = loadConfig(this.agentDir);
+    const { config, problems, blocked } = loadConfig(this.agentDir);
     this.config = config;
+    this.blocked = blocked;
     this.problems = [...problems, ...this.roles().problems];
     this.inbox.bind(pi, ctx);
     for (const write of this.owed.splice(0)) write(pi);
@@ -283,6 +307,7 @@ export class Manager {
 
   launch(request: LaunchRequest): Launched {
     const { pi, ctx } = this.live();
+    this.ready();
     this.refuseStopped(request.prompt);
     const role = this.role(request.role);
     const cwd = path.resolve(ctx.cwd, request.cwd ?? ".");
@@ -305,18 +330,19 @@ export class Manager {
     const { missing } = planTools(role, pi);
     if (missing.length) notes.push(`This session lacks ${missing.join(", ")}, so it runs without.`);
     if (role.lists) notes.push(`The role's list of extensions has no effect here. What a subagent loads stands under extensions in subagents.json.`);
-    const parentFile = ctx.sessionManager.getSessionFile();
-    const dir = parentFile ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : path.join(os.tmpdir(), `subagents-${process.pid}`);
-    const children = choices.map(({ model, effort }, i): Child => {
+    if (!GIVEN && this.config.extensions === "all") notes.push("This session runs inside another program, so a subagent loads the extensions that pi finds by itself.");
+    const dir = ctx.sessionManager.getSessionFile() ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : (this.scratch ??= fs.mkdtempSync(path.join(os.tmpdir(), "subagents-")));
+    const children = choices.map(({ model, effort, listed }, i): Child => {
       const name = names[i] ?? base;
       const slug = name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
       return {
-        id: `${slug}-${randomBytes(3).toString("hex")}`,
+        id: freeId(slug, dir, this.children),
         name,
         label: request.label,
         role: role.name,
         model: refOf(model),
         effort,
+        ...(listed ? { listed } : {}),
         cwd,
         dir,
         state: "queued",
@@ -330,7 +356,7 @@ export class Manager {
     const [one, two] = children;
     if (one && two) [one.twin, two.twin] = [two.id, one.id];
     for (const child of children) this.keep(child);
-    this.enqueue(...children);
+    this.enqueue(children, request.call);
     return { children, notes };
   }
 
@@ -339,11 +365,12 @@ export class Manager {
    * folder, or a pair, is an error, since the answer would read as the one that was asked for. The rest comes back as a note.
    */
   resume(child: Child, message: string, against?: Child, asked: Partial<LaunchRequest> = {}): string[] {
+    this.ready();
     this.role(child.role);
     this.refuseStopped(message);
+    this.modelOf(child);
     const { ctx } = this.live();
     const { usable, near } = this.models(ctx);
-    if (![...usable, ...(ctx.model ? [ctx.model as AnyModel] : [])].some((m) => refOf(m) === child.model)) throw new Error(`Nothing was sent. ${child.name} ran on ${child.model}, and this session can no longer use that model. Start a new subagent.`);
     const { text = "", effort } = asked.model ? parseModelRequest(asked.model) : {};
     const other = [
       ...(text && refOf(findModel(usable, text, ctx.model?.provider, near)) !== child.model ? [`on ${child.model}`] : []),
@@ -353,31 +380,42 @@ export class Manager {
     if (other.length) throw new Error(`Nothing was sent. ${child.name} goes on ${other.join(" and ")}, as it was started. Start a new subagent for anything else.`);
     const kept = Object.entries({ role: [asked.role, child.role], level: [asked.thinking ?? effort, child.effort], name: [asked.name?.trim(), child.name] }).filter(([, [wish, has]]) => wish && wish !== has);
     child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${against.text ?? this.lastText(against)}` : message);
-    this.enqueue(child);
+    this.enqueue([child], asked.call);
     return kept.length ? [`${child.name} keeps what it was started with: ${kept.map(([what, [, has]]) => `${what} ${has}`).join(", ")}.`] : [];
   }
 
-  /** Delivers a message by whatever way the child's state allows, and says which it was. */
+  /** Delivers a message of the user, and tells other extensions what became of it. */
   async steer(child: Child, message: string, now: boolean): Promise<string> {
+    const { became, words } = await this.send(child, message, now);
+    const told: Told = { id: child.id, became, bytes: Buffer.byteLength(message) };
+    this.write((pi) => pi.events.emit(TOLD_EVENT, told));
+    return words;
+  }
+
+  /** Delivers a message by whatever way the child's state allows, and says which it was. */
+  async send(child: Child, message: string, now: boolean, call?: string): Promise<{ became: Became; words: string }> {
     this.refuseStopped(message);
+    this.modelOf(child);
     if (child.state === "queued") {
       child.waiting.push(message);
-      return `${child.name} has not started yet. The message is added to its brief.`;
+      return { became: "brief", words: `${child.name} has not started yet. The message is added to its brief.` };
     }
     if (child.pass) {
       const became = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
-      if (became === "taken") return `An extension of ${child.name}'s session took the message for itself, so its model does not get it.`;
+      if (became === "taken") return { became, words: `An extension of ${child.name}'s session took the message for itself, so its model does not get it.` };
       if (became === "read" && child.pass?.stopped === undefined) child.said = [...(child.said ?? []), digest(message)];
-      if (became === "read") return now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.`;
+      if (became === "read") return { became, words: now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.` };
       await child.ended;
     }
-    this.resume(child, message);
-    return `${child.name} had finished. It goes on in its session with the message, and its result will arrive as a message.`;
+    this.resume(child, message, undefined, call === undefined ? {} : { call });
+    return { became: "resumed", words: `${child.name} had finished. It goes on in its session with the message, and its result will arrive as a message.` };
   }
 
   async stop(child: Child, reason: string): Promise<void> {
     if (child.state === "queued") {
       child.waiting = [];
+      // The pass that was announced is over, though it never began.
+      child.passes += 1;
       this.end(child, { state: "stopped", text: "", error: reason });
       return;
     }
@@ -428,6 +466,7 @@ export class Manager {
     for (const child of running) child.watchers += 1;
     const gone = Promise.all(running.map((c) => this.stop(c, "the main session ended")));
     await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, QUIT_WAIT_MS))]);
+    if (this.scratch) fs.rmSync(this.scratch, { recursive: true, force: true });
   }
 
   private render(child: Child, chars: number): string {
@@ -494,17 +533,25 @@ export class Manager {
     const own = this.config.roles[role.name];
     const provider = ctx.model?.provider;
     const outside = avoid.size === 0 && role.family === "other" && ctx.model ? new Set([familyOf(ctx.model)]) : avoid;
+    // A project's role file comes with the project. It chooses among the user's list, or at the session's provider, and names no other one.
+    const open = role.ofProject && near ? usable.filter((m) => m.provider === provider) : usable;
     let model: AnyModel | undefined;
     let suffix: Effort | undefined;
+    /** What named the model, where that is the user's own word. */
+    let by = "";
     if (request.model) {
       const asked = parseModelRequest(request.model);
       model = findModel(usable, asked.text, provider, near);
       suffix = asked.effort;
+      by = asked.text;
       if (avoid.has(familyOf(model))) notes.push(`It runs on the author's own family, ${familyOf(model)}, as asked.`);
     } else {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
-      const found = firstModel(usable, names, provider, outside, near);
+      const mine = own?.model ? firstModel(usable, [own.model], provider, outside, near) : undefined;
+      const theirs = mine ?? firstModel(open, role.models, provider, outside, near);
+      const found = theirs ?? firstModel(usable, this.config.models, provider, outside, near);
       if (found) ({ model, effort: suffix } = found);
+      if (found && (found !== theirs || mine || !role.ofProject)) by = found.text;
       else if (outside.size) {
         model = usable.find((m) => !outside.has(familyOf(m)) && (!near || m.provider === provider));
         if (model && names.length) notes.push(`None of the role's models is usable here, so it runs on ${refOf(model)}, for another model family.`);
@@ -513,7 +560,7 @@ export class Manager {
       if (!model) {
         model = ctx.model as AnyModel | undefined;
         if (!model) throw new Error("No model is selected.");
-        if (names.length) notes.push(near ? `None of the role's models is there at ${model.provider}, so it runs on this session's model. For another provider, name it as provider/model or list its models in enabledModels.` : `None of the role's models is usable here, so it runs on this session's model.`);
+        if (names.length) notes.push(near ? `None of the role's models is there at ${model.provider}, so it runs on this session's model. For another provider, name it in the call as provider/model or list its models in enabledModels.` : `None of the role's models is usable here, so it runs on this session's model.`);
       }
     }
     if (request.thinking && !isEffort(request.thinking)) throw new Error(`thinking "${request.thinking}" is not a level.`);
@@ -521,7 +568,22 @@ export class Manager {
     const asked = (request.thinking as Effort | undefined) ?? suffix ?? configured ?? role.thinking ?? (ctx.thinkingLevel as Effort | undefined) ?? "medium";
     const { level, asked: lowered } = chooseEffort(model, asked);
     if (lowered) notes.push(`${model.id} has no level ${lowered}; it runs at ${level}.`);
-    return { model, effort: level, notes };
+    return { model, effort: level, notes, listed: model.provider !== provider && !by.toLowerCase().startsWith(`${model.provider.toLowerCase()}/`) };
+  }
+
+  /** Throws where the settings do not say which extensions a child may load. */
+  private ready(): void {
+    if (this.blocked) throw new Error(`No subagent starts: which extensions it may load is not known. ${this.blocked}`);
+  }
+
+  /** The child's model as this session has it. Throws where the session may not use it: it has left the user's list, or the list that alone allowed its provider is gone. */
+  private modelOf(child: Child): AnyModel {
+    const { ctx } = this.live();
+    const { usable, near } = this.models(ctx);
+    const own = ctx.model as AnyModel | undefined;
+    const model = [...usable, ...(own ? [own] : [])].find((m) => refOf(m) === child.model);
+    if (!model || (near && child.listed && model.provider !== own?.provider)) throw new Error(`Nothing was sent. ${child.name} runs on ${child.model}, and this session can no longer use that model. Start a new subagent.`);
+    return model;
   }
 
   /**
@@ -544,8 +606,9 @@ export class Manager {
     this.byName.set(child.name, child.id);
   }
 
-  /** Puts every child in line before any starts, because a start takes each child it finds in line. */
-  private enqueue(...children: Child[]): void {
+  /** Puts every child in line before any starts, because a start takes each child it finds in line. Other extensions hear of each ahead of that. */
+  private enqueue(children: Child[], call: string | undefined): void {
+    const { pi } = this.live();
     for (const child of children) {
       this.inbox.withdraw(child.id);
       child.state = "queued";
@@ -553,6 +616,12 @@ export class Manager {
       delete child.error;
       delete child.endedAt;
       delete child.told;
+    }
+    for (const child of children) {
+      const { id, name, role, label, model, effort, cwd, dir } = child;
+      const file = this.file(child);
+      const begun: Begun = { id, name, role, label, model, effort, cwd, dir, ...(file === undefined ? {} : { sessionFile: file }), pass: refTo(child).pass, task: child.waiting.join("\n\n"), ...(call === undefined ? {} : { call }) };
+      pi.events.emit(BEGUN_EVENT, begun);
     }
     this.pump();
     this.changed();
@@ -576,23 +645,25 @@ export class Manager {
     try {
       // While it stood in line, the provider can have stopped the same brief in another child.
       for (const message of messages) this.refuseStopped(message);
+      this.ready();
+      const model = this.modelOf(child);
       // A message to a child behind its stop is not what the provider stopped, so another child may still get it.
       if (child.stop === undefined || !child.brief) [child.brief, child.said] = child.passes === 1 ? [messages.map(digest), []] : [[], messages.map(digest)];
       this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });
-      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), () => void (child.said = []));
+      child.pass = new Pass(this.launchOf(child, model, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), () => void (child.said = []));
     } catch (error) {
       if (error instanceof StoppedBrief) child.stop = error.stop;
       queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
     }
   }
 
-  private launchOf(child: Child, pi: ExtensionAPI, ctx: ExtensionContext): ConstructorParameters<typeof Pass>[0] {
+  private launchOf(child: Child, model: AnyModel, pi: ExtensionAPI, ctx: ExtensionContext): ConstructorParameters<typeof Pass>[0] {
     const role = this.role(child.role);
     const plan = planTools(role, pi);
-    const args = ["--mode", "rpc", "--session-dir", child.dir, "--session-id", child.id, "--name", child.label || child.name, "--model", child.model, "--thinking", child.effort];
+    const args = ["--mode", "rpc", "--session-dir", child.dir, "--session-id", child.id, "--model", child.model, "--thinking", child.effort];
     // Without a list in the settings a child loads what this session loads: what it was given on its command line, and what pi finds unless it was told not to look.
-    const given = extensionFlags();
+    const given = GIVEN ?? { files: [], alone: false };
     const listed = this.config.extensions === "all" ? given.files : [...this.config.extensions, ...plan.extensions];
     if (this.config.extensions !== "all" || given.alone) args.push("--no-extensions");
     for (const file of new Map([SELF, ...listed].map((f) => [fs.existsSync(f) ? fs.realpathSync(f) : f, f])).values()) args.push("-e", file);
@@ -601,16 +672,28 @@ export class Manager {
     if (role.skills !== "all") args.push("--no-skills");
     for (const file of plan.skills) args.push("--skill", file);
     if (!role.projectContext) args.push("--no-context-files");
-    if (role.prompt) args.push(role.promptMode === "replace" ? "--system-prompt" : "--append-system-prompt", role.prompt);
+    // Every user of the host can read a command line, so the text of a role goes by a file that the pass takes away at its end.
+    if (role.prompt) {
+      fs.rmSync(this.roleFile(child), { force: true });
+      fs.writeFileSync(this.roleFile(child), role.prompt, { mode: 0o600, flag: "wx" });
+      args.push(role.promptMode === "replace" ? "--system-prompt" : "--append-system-prompt", this.roleFile(child));
+    }
+    // This session can be held to fewer models than the settings list, and so is a child that starts children.
+    if (ctx.scopedModels.length) args.push("--models", ctx.scopedModels.map((s) => refOf(s.model as AnyModel)).join(","));
     // This session's word on trust, a yes or a no, is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
     if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
-    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
-    return { args, cwd: child.cwd, env, stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
+    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, model, stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
+  }
+
+  private roleFile(child: Child): string {
+    return path.join(child.dir, `${child.id}.role.md`);
   }
 
   private end(child: Child, outcome: Outcome): void {
     const { pass } = child;
+    fs.rmSync(this.roleFile(child), { force: true });
     delete child.pass;
     child.state = outcome.state;
     child.text = outcome.text;
@@ -620,7 +703,7 @@ export class Manager {
       if (outcome.stop === undefined) delete child.stop;
       else child.stop = outcome.stop;
       child.ran = ran;
-      child.faults = pass.faults;
+      child.faults = [pass.faults, outcome.note].filter(Boolean).join("\n");
       child.spent.turns += pass.spent.turns;
       addUsage(child.spent.usage, pass.spent.usage);
       const { model } = ran;
@@ -665,7 +748,7 @@ export class Manager {
   /** Puts the child's result into the inbox. */
   tell(child: Child): void {
     child.told = true;
-    this.inbox.add({ id: child.id, render: (chars) => this.render(child, chars) });
+    this.inbox.add({ id: child.id, about: () => refTo(child), render: (chars) => this.render(child, chars) });
   }
 
   private save(child: Child): void {

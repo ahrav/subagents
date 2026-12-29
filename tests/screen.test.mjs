@@ -182,6 +182,16 @@ test("running children come first, and the latest to end leads the rest", () => 
   assert.deepEqual(order.map((c) => c.name), ["run", "line", "new", "old"]);
 });
 
+test("the word on a child without a run fits too", () => {
+  for (const state of ["queued", "running", "done"]) {
+    const s = open([child("kid", state)], {}, { columns: 24, rows: 12 });
+    s.press("\r");
+    const lines = s.draw();
+    assert.ok(lines.some((l) => /It starts|It is starting|Its session/.test(l)), state);
+    for (const l of lines) assert.ok(visibleWidth(l) <= 24, l);
+  }
+});
+
 test("every row fits at every size, in every state of the screen", async () => {
   const run = write("fit.jsonl", RUN);
   const children = [child("run-漢字-with-a-very-long-name-indeed", "running", { pass: { progress: { since: Date.now(), phase: "model", doing: "bash x", unread: 0, live: { kind: "text", text: `writing 漢字 ${"long ".repeat(80)}` } }, spent, watchLive: () => () => {} } }), child("bad", "failed", { error: `boom ${"why ".repeat(60)}` }), child("wait", "queued"), ...Array.from({ length: 30 }, (_, i) => child(`k${i}`, "done"))];

@@ -14,7 +14,11 @@ test("a wrong or unknown setting keeps the default and is named", () => {
   const { config, problems } = parseConfig(JSON.stringify({ maxConcurrent: 0, extensions: ["a"], timeout: 5, stallMinutes: 3 }), "f");
   assert.deepEqual(config, { ...DEFAULTS, extensions: ["a"], stallMinutes: 3 });
   assert.deepEqual(problems, ['f: "maxConcurrent" must be a whole number from 1', 'f: unknown key "timeout"']);
-  assert.equal(parseConfig("{", "f").problems.length, 1);
+  for (const [text, blocked] of [["{", true], ["[]", true], ['{"extensions":"none"}', true], ['{"maxDepth":0}', false]]) {
+    const loaded = parseConfig(text, "f");
+    assert.equal(loaded.problems.length, 1);
+    assert.equal(loaded.blocked, blocked ? loaded.problems[0] : undefined, text);
+  }
 });
 
 test("settings that are there and cannot be read are named; without a file nothing is", (t) => {
@@ -22,7 +26,7 @@ test("settings that are there and cannot be read are named; without a file nothi
   t.after(() => fs.rmSync(dir, { recursive: true }));
   assert.deepEqual(loadConfig(dir), { config: DEFAULTS, problems: [] });
   fs.mkdirSync(path.join(dir, "subagents.json"));
-  assert.match(loadConfig(dir).problems.join(), /subagents\.json cannot be read, so the defaults hold: EISDIR/);
+  assert.match(loadConfig(dir).blocked, /subagents\.json cannot be read: EISDIR/);
 });
 
 test("a role file keeps its models, level, tools and prompt", () => {

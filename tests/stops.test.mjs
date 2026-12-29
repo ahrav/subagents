@@ -83,6 +83,7 @@ await run("a brief that a stop has ended does not go out again under any name, r
   }
   assert.match(results[4].text, /state="done"/);
   assert.equal(s.requests(1).length, 2, "one request for the stopped brief and one for the other");
+  s.errors = 5;
 });
 
 await run("a brief goes out again behind an ordinary fault, and behind a stop that an answer followed", { extensions: { "again.ts": AGAIN } }, async (s) => {
@@ -127,6 +128,7 @@ await run("a stopped message bars that message and not the brief that was answer
   assert.match(read.text, /reads the message at its next step/);
   assert.match(s.results("get_subagent_result")[1].text, /It failed: Provider stopped with: a_new_reason/);
   assert.match(newer.text, /stopped this same brief in "at-work"/);
+  s.errors = 3;
 });
 
 await run("a message that was answered bars nobody behind a later stop, and one that no answer followed does", guarded, async (s) => {
@@ -162,6 +164,7 @@ await run("a message that was answered bars nobody behind a later stop, and one 
   const told = s.results("steer_subagent").map((r) => r.text);
   for (const text of told.slice(1, 3)) assert.match(text, /reads the message at its next step/);
   assert.match(told[5], /stopped this same brief in "asked-early"/);
+  s.errors = 1;
 });
 
 await run("while a stopped child is still being sent again, its brief waits for the answer", { config: { maxConcurrent: 2 }, extensions: { "again.ts": AGAIN } }, async (s) => {
@@ -178,6 +181,7 @@ await run("while a stopped child is still being sent again, its brief waits for 
   await s.prompt(agent(twice, { name: "late", ...now }), { text: "ok" });
   await until(() => s.results("Agent").length === 5, "the call behind the answer", 30_000);
   assert.match(s.results("Agent").at(-1).text, /name="late" state="done"/);
+  s.errors = 1;
 });
 
 await run("a call in line does not start once its brief was stopped", { config: { maxConcurrent: 1 } }, async (s) => {
@@ -199,6 +203,9 @@ await test("the next run, another branch, a fork and the run behind a kill know 
     await until(() => s.results("Agent").length > seen, what);
     assert.match(s.results("Agent").at(-1).text, /Nothing went out: the provider stopped this same brief/, what);
     assert.equal(s.requests(1).length, before, what);
+    s.errors += 1;
+    // A fork or another branch in the middle of the run would cut it short.
+    await s.idle();
   };
   await s.prompt({ text: "a first turn" });
   await s.settled(1);
@@ -240,6 +247,7 @@ await test("the next run, another branch, a fork and the run behind a kill know 
   await s.settled(1);
   assert.match(s.results("get_subagent_result")[0].text, /was stopped: Provider stopped with: content_filtered\. After that: the main session ended\.\n/);
   assert.match(s.results("Agent")[0].text, /Nothing went out/);
+  s.errors = 1;
   assert.equal(s.requests(1).length, before);
   await s.stop();
 });

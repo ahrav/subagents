@@ -29,12 +29,17 @@ test("a model is found by full name, id, base name or part, on the caller's prov
   assert.equal(findModel(all, "claude-opus-5.6", "openrouter"), opusRouter);
   assert.equal(findModel(all, "opus 5.6", "amazon-bedrock"), opus);
   assert.equal(findModel(all, "astra"), astra);
+  const routes = ["openai/gpt-6", "azure/gpt-6"].map((id) => model("openrouter", id));
+  assert.equal(findModel(routes, "openrouter/azure/gpt-6"), routes[1]);
 });
 
 test("a name that fits several models, or none, is an error that lists names", () => {
   assert.throws(() => findModel(all, "opus"), /fits several: .*claude-opus-5-6/);
   assert.throws(() => findModel(all, "gemini"), /unavailable here\. Available: .*glm-5\.3/);
   assert.throws(() => findModel(all, ""), /unavailable/);
+  // So does a route in the id.
+  for (const text of ["amazon-bedrock/us.anthropic.claude-opus-5-6", "us.anthropic.claude-opus-5-6"]) assert.throws(() => findModel([opus], text, "amazon-bedrock"), /unavailable here/, text);
+  assert.equal(findModel([opusUs, opus], "Amazon-Bedrock/US.anthropic.claude-opus-5-6"), opusUs);
   // A named provider holds, also where another one has the same model.
   assert.equal(findModel(all, "openrouter/claude-opus-5-6", "amazon-bedrock"), opusRouter);
   assert.equal(findModel([opus, opusRouter], "Amazon-Bedrock/opus 5.6", "openrouter"), opus);

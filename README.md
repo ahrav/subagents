@@ -82,7 +82,8 @@ These calls fail when no second family is usable. The `reviewer` role prefers an
 its models is usable, it takes one of another family, and the answer says which.
 
 With logins at more than one provider, list the models you want in `enabledModels`. Without that list a child runs at the
-provider of your session, unless the call, the role file or a setting names another one as `provider/model`.
+provider of your session, unless the call, a role file of yours or a setting names another one as `provider/model`. A
+role file of the project chooses no other provider.
 
 ## Roles
 
@@ -96,7 +97,8 @@ provider of your session, unless the call, the role file or a setting names anot
 | `general-purpose` | Briefs and skills that ask for it by name. It has the tools of a new session and starts no subagent | Your session's model | Your session's level |
 
 The first model of the list that your session can use runs. With none of them, and no second family to take, the child
-runs on your session's model and the answer to the call says so. When `enabledModels` is set, children use those models only.
+runs on your session's model and the answer to the call says so. When `enabledModels` is set, or `--models` or
+`/scoped-models` holds your session to a list, children and their own children use those models only.
 
 A Markdown file in `~/.pi/agent/agents/` or, in a trusted project, `.agents/agents/` or `.pi/agents/` adds a role or
 replaces one. The later place wins:
@@ -123,11 +125,11 @@ A role file with `enabled: false` gives no role, and takes the name from the pla
 the role say why. A list under `extensions` has no effect either: the role runs, and the answer to the call says so.
 
 The model and level in a call win over the role's. A model that cannot run fails the call, also where only another
-provider has it.
+provider or, for an id such as `us.anthropic.claude-opus-5-6`, only another route has it.
 
 `resume` continues a child as it was started. A call that names another model or folder with it, or asks for a pair, fails.
-Another role, level or name is not taken, and the answer says so. It also fails once your list no longer has the child's
-model.
+Another role, level or name is not taken, and the answer says so. A message to a child, also to one at work, fails once
+your list no longer has the child's model.
 
 `Agent` refuses `schedule`, `isolated` and `max_turns`, which other packages take, and its answer names the way to do each
 here.
@@ -139,11 +141,19 @@ here.
 - When a provider stops a child's request for its content, the result gives the provider's words. A call with the same
   brief is then refused under every name, role and model, in this session, its later runs and its forks. While the child
   is still being sent again, such a call is refused too, and it may go out once an answer has come.
-- When an extension throws in a child, the result names it.
+- When an extension throws in a child, the result names it. When a child's process ends badly behind a whole answer, the
+  child is done and the result says how the process ended.
+- A brief goes out once the child has its model at the address that your session has. An extension that sets another
+  address has to be loaded in the child too.
+- What stands in a role file and in the call reaches the child by files that only you can read and by its pipe. Its
+  command line, which every user of the host can read, has neither.
+- Children keep their sessions beside yours. If yours keeps no file, theirs lie in a temporary folder until you quit.
 - A child is trusted in your session's own folder if the session is. In another one it is trusted where pi's list of
   trusted folders or `defaultProjectTrust` says so.
 - A result arrives at the end of the current tool step, before the session settles, or at once when it is idle. Results
   that are ready together arrive together. After Escape they wait for your next message.
+- In a program that runs pi inside, a child is a pi process of its own. It loads the extensions that pi finds or the
+  `extensions` of the settings, and not what the program gave its session. The answer to the call says so.
 - `/reload` leaves children running. Quitting stops them, and a later run of the session can continue them.
 - `pi -p` stays until its children and waits are through.
 - After three rate limits in ten minutes a child goes one effort level down, to `high` at the lowest. It goes up again
@@ -152,7 +162,7 @@ here.
 
 ## Settings
 
-`~/.pi/agent/subagents.json`, all optional:
+`~/.pi/agent/subagents.json`, all optional. While the file cannot be read, or its `extensions` is no list, no child starts:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -197,10 +207,19 @@ The screen has no timer while its child is at rest.
 An extension can meet this one on `pi.events`:
 
 - `subagents:roles` carries an array. Push the path of a directory with role files into it.
-- `subagents:ended` carries a record of each finished pass: name, role, state, model, effort, turns, cost, duration and
-  session file.
+- `subagents:begun` comes each time a pass is put in line, ahead of its start and of the tool's result: id, name, role,
+  label, model, effort, working directory, the folder of its session, `pass`, `task` with the whole text, and `call`, the
+  id of the tool call. Where the user started it there is no `call`.
+- `subagents:told` comes behind a message that the user sent by the screen or by `/subagents tell`: id, `bytes`, and what
+  `became` of it.
+- `subagents:ended` carries a record of each finished pass: id, name, role, state, model, effort, turns, cost, duration and
+  session file. A child that ended in line has one too.
 
-[pi-relay](https://github.com/ahrav/pi-relay) uses both.
+The results of the three `Agent` tools and the message `subagents-notice` name their children in `details.children`, each
+with id, name, state and pass. On `steer_subagent`, `details.became` is `read`, `brief`, `resumed`, `taken` or `stopped`. A
+child's environment has the id of the session that started it in `PI_SUBAGENT_PARENT_SESSION`.
+
+[pi-relay](https://github.com/ahrav/pi-relay) uses the first and the last of these events.
 
 ## Development
 
