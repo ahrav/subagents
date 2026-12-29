@@ -26,7 +26,7 @@ function agentText(manager: Manager): string {
   return [
     "Start a subagent: a separate session that works on one brief and returns its last message. It sees the brief alone, so give every fact, path and limit it needs, and say what to report.",
     "The call returns at once and the result arrives by itself as a message; go on with other work, or end your turn. Several calls in one message run side by side.",
-    "Set thinking by the task: max for review, verification, proofs, math, judging and a narrow research question; xhigh for building and broad research; high or lower for a quick lookup.",
+    "Set thinking by the task: max for review, verification, proofs, math and a narrow research question; xhigh for building, judging and broad research; high or lower for a quick lookup.",
     "For two or more separate lookups, start one scout each, which keeps what they read out of your context. Do a single quick lookup yourself.",
     "Name the SKILL.md path in the brief when it should follow a skill. To only wait for a command or a time, use wait_for.",
     "Roles:",

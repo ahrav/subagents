@@ -4,6 +4,33 @@ import type { Usage } from "@earendil-works/pi-ai";
 export const DEPTH_ENV = "PI_SUBAGENTS_DEPTH";
 
 /**
+ * Other extensions meet this one on `pi.events`.
+ * `subagents:roles` carries an array of directories; a listener adds the directory of its role files while the event is being emitted.
+ * `subagents:ended` carries an `Ended` record each time a subagent's pass is over.
+ */
+export const ROLES_EVENT = "subagents:roles";
+export const ENDED_EVENT = "subagents:ended";
+
+export interface Ended {
+  id: string;
+  name: string;
+  role: string;
+  state: "done" | "failed" | "stopped";
+  error?: string;
+  /** `provider/id` of the model that gave the last answer, and its level. */
+  model: string;
+  effort: string;
+  cwd: string;
+  /** Which pass of the subagent ended, counted from 1. */
+  pass: number;
+  durationMs: number;
+  /** Of this pass alone. */
+  turns: number;
+  cost: number;
+  sessionFile?: string;
+}
+
+/**
  * A child reports to its parent through `ui.setStatus` with this key. pi writes those calls into the same output stream as its
  * events, so a report keeps its place among them.
  */

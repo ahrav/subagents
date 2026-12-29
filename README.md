@@ -31,7 +31,7 @@ The four tools add about 4,100 characters to a session's tool text.
 | `worker` | Building, fixing, running | Claude Opus 5.6, Claude Fable 5.2, GPT-6.2 Astra | xhigh |
 | `reviewer` | Checking another's work, on another model family | GPT-6.2 Astra, Claude Opus 5.6, Claude Fable 5.2 | max |
 | `researcher` | Finding things out, with sources | Claude Fable 5.2, Claude Opus 5.6, GPT-6.2 Astra | xhigh |
-| `judge` | Deciding between options | Claude Opus 5.6, GPT-6.2 Astra, Claude Fable 5.2 | max |
+| `judge` | Deciding between options | Claude Opus 5.6, GPT-6.2 Astra, Claude Fable 5.2 | xhigh |
 
 The first model of the list that your session can use runs. With none of them, the child runs on your session's model and
 the answer to the call says so. When `enabledModels` is set, children use those models only.

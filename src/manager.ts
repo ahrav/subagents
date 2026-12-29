@@ -9,7 +9,7 @@ import { type Config, loadConfig } from "./config.ts";
 import { type Outcome, Pass, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
-import { DEPTH_ENV, addUsage, depth, noUsage } from "./protocol.ts";
+import { DEPTH_ENV, ENDED_EVENT, type Ended, ROLES_EVENT, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, loadRoles } from "./roles.ts";
 import { planTools } from "./tools.ts";
 
@@ -110,6 +110,8 @@ export class Manager {
   private readonly byName = new Map<string, string>();
   private readonly agentDir: string;
   private pi: ExtensionAPI | undefined;
+  /** What a child that ended during a reload still has to write to the session. */
+  private owed: Array<(pi: ExtensionAPI) => void> = [];
   private ctx: ExtensionContext | undefined;
 
   constructor(agentDir: string) {
@@ -126,6 +128,8 @@ export class Manager {
     this.config = config;
     this.problems = [...problems, ...this.roles().problems];
     this.inbox.bind(pi, ctx);
+    for (const write of this.owed.splice(0)) write(pi);
+    this.pump();
   }
 
   unbind(): void {
@@ -153,7 +157,9 @@ export class Manager {
 
   roles(): { roles: Map<string, Role>; problems: string[] } {
     const { ctx } = this;
-    return loadRoles(this.agentDir, ctx?.cwd ?? process.cwd(), ctx?.isProjectTrusted() ?? false);
+    const dirs: string[] = [];
+    this.pi?.events.emit(ROLES_EVENT, dirs);
+    return loadRoles(this.agentDir, ctx?.cwd ?? process.cwd(), ctx?.isProjectTrusted() ?? false, dirs);
   }
 
   list(): Child[] {
@@ -459,16 +465,35 @@ export class Manager {
     child.text = outcome.text;
     child.endedAt = Date.now();
     if (outcome.error) child.error = outcome.error;
+    const ran = pass ? actual(child, pass) : child;
     if (pass) {
-      child.ran = actual(child, pass);
+      child.ran = ran;
       child.spent.turns += pass.spent.turns;
       addUsage(child.spent.usage, pass.spent.usage);
-      const { model } = child.ran;
+      const { model } = ran;
       const slash = model.indexOf("/");
       this.onUsage(pass.spent.usage);
-      if (pass.spent.turns) this.pi?.appendUsage({ kind: "subagent", provider: model.slice(0, slash), model: model.slice(slash + 1), usage: pass.spent.usage, note: child.name });
+      const { usage } = pass.spent;
+      if (pass.spent.turns) this.write((pi) => pi.appendUsage({ kind: "subagent", provider: model.slice(0, slash), model: model.slice(slash + 1), usage, note: child.name }));
     }
     this.save(child);
+    const sessionFile = this.file(child);
+    const ended: Ended = {
+      id: child.id,
+      name: child.name,
+      role: child.role,
+      state: outcome.state,
+      ...(outcome.error === undefined ? {} : { error: outcome.error }),
+      model: ran.model,
+      effort: ran.effort,
+      cwd: child.cwd,
+      pass: child.passes,
+      durationMs: child.endedAt - child.startedAt,
+      turns: pass?.spent.turns ?? 0,
+      cost: pass?.spent.usage.cost.total ?? 0,
+      ...(sessionFile === undefined ? {} : { sessionFile }),
+    };
+    this.write((pi) => pi.events.emit(ENDED_EVENT, ended));
     this.deliver(child);
     child.resolveEnded?.();
     this.pump();
@@ -490,7 +515,14 @@ export class Manager {
   }
 
   private save(child: Child): void {
-    this.pi?.appendEntry(ENTRY, saved(child));
+    const entry = saved(child);
+    this.write((pi) => pi.appendEntry(ENTRY, entry));
+  }
+
+  /** Runs a write now, or when the session is back from a reload. */
+  private write(write: (pi: ExtensionAPI) => void): void {
+    if (this.pi) write(this.pi);
+    else this.owed.push(write);
   }
 
   private changed(): void {
