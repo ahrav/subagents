@@ -108,6 +108,9 @@ The design follows a review of how subagent tools were used across a large set o
 27. Other extensions of the session hear of each pass, with its whole text, before it
     starts. Each result and each notice names its children by id, since a later child
     can take a name.
+28. The first line of a new child's session file names the file of the session that
+    started it, where that session has one. Without that the newest file can pass for
+    the user's own session.
 
 ## Plan
 

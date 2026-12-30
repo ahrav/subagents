@@ -11,7 +11,7 @@ import { type Launch, type Outcome, Pass, type Place, type Spent, type State } f
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
-import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, ROLES_EVENT, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
+import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, ROLES_EVENT, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
@@ -222,6 +222,13 @@ export class Manager {
   bind(pi: ExtensionAPI, ctx: ExtensionContext): void {
     this.pi = pi;
     this.ctx = ctx;
+    // Programs that look through session files tell a child's from the user's by the parent that its first line names. pi has no flag for it, and writes that line
+    // from this header with the first message.
+    const header = ctx.sessionManager.getHeader();
+    const [id, ...parent] = (process.env[PARENT_FILE_ENV] ?? "").split(" ");
+    // The word is for this session. A pi that a command of it starts can have the same id.
+    delete process.env[PARENT_FILE_ENV];
+    if (header && header.id === id) header.parentSession ??= parent.join(" ");
     const { config, problems, blocked } = loadConfig(this.agentDir);
     this.config = config;
     this.blocked = blocked;
@@ -309,7 +316,7 @@ export class Manager {
   /**
    * Throws where a provider stopped `brief` and no answer has followed: a stopped request does not go out again under another name, role or model. A
    * child that is still being sent again behind its stop counts too.
-   * The records of the whole session count, those of other branches too, and so do those of each session that it was forked from. A stop in one of them stands
+   * The records of the whole session count, those of other branches too, and so do those of each session that it was forked from or started by. A stop in one of them stands
    * until a record of the same child says that an answer followed that very stop: another branch or a fork can have gone on from a point ahead of it.
    */
   private refuseStopped(brief: string): void {
@@ -780,7 +787,9 @@ export class Manager {
     // This session's word on trust, a yes or a no, is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
     if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
-    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    const parentFile = ctx.sessionManager.getSessionFile();
+    // The path can be relative to this process, and the child can work in another folder.
+    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 

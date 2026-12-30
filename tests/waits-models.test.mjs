@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, alive, call, run, script, sleep, until } from "./support/session.mjs";
+import { Session, agent, alive, call, entry, pi, run, script, sleep, until } from "./support/session.mjs";
 
 await run("a wait wakes the session once with the output", {}, async (s) => {
   await s.prompt(call("wait_for", { command: "sleep 1; echo built", label: "the build" }), { text: "waiting" });
@@ -71,6 +71,51 @@ await run("a child may start a child; its result and cost come up; a third level
   const { data } = await s.rpc({ type: "get_session_stats" });
   assert.deepEqual([0, 1, 2].map((depth) => s.requests(depth).length), [3, 3, 1]);
   assert.ok(Math.abs(data.cost - 0.07) < 1e-9, `each of seven requests once: ${data.cost}`);
+  // The first line of each session file names the file of the session that started it.
+  const top = (await s.rpc({ type: "get_state" })).data.sessionFile;
+  const heads = new Map(s.files().map((file) => [file, JSON.parse(fs.readFileSync(file, "utf8").split("\n", 1)[0])]));
+  const below = (parent) => [...heads].filter(([, head]) => head.parentSession === parent).map(([file]) => file);
+  assert.equal(heads.size, 3);
+  assert.equal(heads.get(top).parentSession, undefined);
+  assert.equal(below(top).length, 1);
+  assert.equal(below(below(top)[0]).length, 1);
+});
+
+await run("a child in another folder names its parent with a relative session directory", {
+  args: ["--session-dir", "session logs"],
+  files: { "other/keep": "" },
+  roles: { bare: "---\ndescription: test role\ntools: bash\n---\n" },
+}, async (s) => {
+  await s.prompt(agent(script({ text: "received" }), { name: "kid", cwd: "other", subagent_type: "bare", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^]*received/);
+  const { sessionFile } = (await s.rpc({ type: "get_state" })).data;
+  const top = fs.realpathSync(path.resolve(s.cwd, sessionFile));
+  const file = fs.readdirSync(s.dir, { recursive: true }).find((name) => name.endsWith(`_${s.id("kid")}.jsonl`));
+  assert.ok(file);
+  const head = JSON.parse(fs.readFileSync(path.join(s.dir, file), "utf8").split("\n", 1)[0]);
+  assert.ok(typeof head.parentSession === "string" && path.isAbsolute(head.parentSession));
+  assert.equal(fs.realpathSync(head.parentSession), top);
+});
+
+await run("a command of a child can start an independent session with the same id", {
+  roles: { bare: "---\ndescription: test role\ntools: bash\n---\n" },
+  extensions: { "child-id.ts": `import { writeFileSync } from "node:fs";
+    export default (pi) => pi.on("tool_call", (e, ctx) => {
+      if (e.toolName === "bash") writeFileSync("child-id", ctx.sessionManager.getSessionId());
+    });` },
+}, async (s) => {
+  const q = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+  const provider = path.join(s.agentDir, "extensions", "scripted.ts");
+  const command = `${q(process.execPath)} ${q(pi)} --no-extensions -e ${q(entry)} -e ${q(provider)} --model scripted/claude-one --session-id "$(<child-id)" -p ${q(script({ text: "helper done" }))}`;
+  await s.prompt(agent(script(call("bash", { command }), { text: "child done" }), { name: "kid", subagent_type: "bare", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^]*child done/);
+  const dir = path.dirname((await s.rpc({ type: "get_state" })).data.sessionFile);
+  const suffix = `_${s.id("kid")}.jsonl`;
+  const files = fs.readdirSync(dir).filter((name) => name.endsWith(suffix));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8").split("\n", 1)[0]).parentSession, undefined);
 });
 
 const fixed = "---\ndescription: fixed\nmodel: gpt-one\nthinking: low\ntools: bash\n---\nWork.";
@@ -212,11 +257,13 @@ await run("a message does not go to a child that does not say which model it run
   s.fails(1, /^Nothing was sent/);
 });
 
-await run("a session that a command of such a child starts keeps to its own list", { settings: { enabledModels: ["scripted/claude-one"] }, env: { PI_SUBAGENTS_NEAR: "0123456789abcdef" } }, async (s) => {
+await run("a session that a command of such a child starts keeps to its own list and has no parent", { settings: { enabledModels: ["scripted/claude-one"] }, env: { PI_SUBAGENTS_NEAR: "0123456789abcdef", PI_SUBAGENTS_PARENT_FILE: "0123456789abcdef /above.jsonl" } }, async (s) => {
   await s.prompt(agent("a brief", { model: "claude-two" }), { text: "ok" });
   await until(() => s.results("Agent").length === 1, "the answer to the call");
   assert.match(s.results("Agent")[0].text, /"claude-two" is unavailable here/);
   s.fails(1, /"claude-two" is unavailable here/);
+  const { sessionFile } = (await s.rpc({ type: "get_state" })).data;
+  assert.equal(JSON.parse(fs.readFileSync(sessionFile, "utf8").split("\n", 1)[0]).parentSession, undefined);
 });
 
 await run("a child of a session whose list the user emptied keeps its own children at that session's provider", { settings: { enabledModels: ["scripted/*", "second/*"] }, env: { SCRIPT_SECOND: "1" }, extensions: { "keep.ts": KEEP }, roles: { boss: "---\ndescription: delegates\ntools: bash, Agent\n---\nDelegate." } }, async (s) => {
