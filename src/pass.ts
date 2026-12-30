@@ -1,7 +1,10 @@
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
-import { REPORT_KEY, addUsage, noUsage, parseReport } from "./protocol.ts";
+import { REPORT_KEY, type Report, addUsage, noUsage, parseReport } from "./protocol.ts";
+import { Receipts } from "./receipts.ts";
 import { type Ended, standingStop } from "./stops.ts";
+import { inert } from "./tags.ts";
+import { AGENT_TOOLS } from "./tools.ts";
 
 export type State = "queued" | "running" | "done" | "failed" | "stopped";
 
@@ -10,12 +13,16 @@ export interface Launch {
   cwd: string;
   env: Record<string, string>;
   stallMs: number;
+  /** A tool call that takes longer than this is reported once. */
+  commandMs: number;
   /** The words of a provider's stop at which the child's former pass ended. */
   stop?: string;
   /** What the child's session is called. It goes over the pipe, since a command line can be read by every user of the host. */
   title: string;
   /** Says why nothing may go to the model that the child runs on, by what the session allows now. */
   refuses(there: Place | undefined): Promise<string | undefined>;
+  /** Takes each word on a check or a change, for the parent of this session. */
+  passOn(report: Report): void;
 }
 
 /** Where a child's requests go. An extension can put a model of one name at another address, and it can change the model on the way. */
@@ -52,6 +59,21 @@ export interface Progress {
   model?: string;
 }
 
+/** A tool call of the child that has not ended. */
+export interface Command {
+  /** The tool and what it was asked, in a few words. */
+  what: string;
+  since: number;
+  /** The call whose tool made this one, as a script does. */
+  caller: string | undefined;
+  /** True for a call that has to do with children. It is not reported, since the child itself hears what those do. */
+  delegates: boolean;
+  /** The calls of a script that wait for children, and since when at least one has. That time does not count as the script's. */
+  rests?: { calls: number; since: number } | undefined;
+  /** Whether it has taken longer than the settings allow without a word, and whether the session has had that word. */
+  long: "no" | "untold" | "told";
+}
+
 interface Part {
   type?: string;
   text?: string;
@@ -72,6 +94,15 @@ const TYPE = /^\{"type":"([a-z_]+)"/;
 const ROLE = /^\{"type":"message_(start|end)","message":\{"role":"([A-Za-z]+)"/;
 /** pi writes the request's id ahead of the type. */
 const RESPONSE = /^\{("id":"[^"]*",)?"type":"response"/;
+/** What a tool was given and what it gave back can be large, so the start and the end of a call are read from the first bytes of their lines alone. */
+const CALL = /^\{"type":"tool_execution_(start|end)","toolCallId":"((?:[^"\\]|\\.)+)","toolName":"([^"]*)"/;
+/** It ends ahead of a sign that the first bytes hold a part of. */
+const FIRST_TEXT = /"args":\{[^]*?":"((?:[^"\\]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)/;
+/** pi numbers the calls that a tool makes behind the id of its own call. */
+const CALLER = /^(.+)\/\d+$/;
+
+/** Whether a tool made this call, as a script does. The model does not read what such a call gives back. */
+export const isNested = (call: string): boolean => CALLER.test(call);
 const WANTED = new Set(["turn_start", "agent_settled", "auto_retry_start", "compaction_start", "compaction_end", "extension_ui_request", "extension_error"]);
 
 export function wantsLine(head: string): boolean {
@@ -81,6 +112,14 @@ export function wantsLine(head: string): boolean {
   if (WANTED.has(type)) return true;
   const message = ROLE.exec(head);
   return message !== null && (message[2] === "assistant" || (message[2] === "user" && message[1] === "start"));
+}
+
+/** A tool call in a few words: the tool, and the first text that it was given. */
+const inWords = (tool: string | undefined, first: unknown): string => `${tool ?? "tool"} ${String(first ?? "")}`.replace(/\s+/g, " ").trim().slice(0, 120);
+
+/** The first text in the arguments of a call, as far as the first bytes of its line have it. */
+function firstText(head: string): string {
+  return JSON.parse(`"${Buffer.from(FIRST_TEXT.exec(head)?.[1] ?? "", "latin1").toString("utf8")}"`) as string;
 }
 
 const partsOf = (message: AssistantMessage): Part[] => (typeof message.content === "string" ? [{ type: "text", text: message.content }] : (message.content ?? []));
@@ -123,11 +162,15 @@ export function activity(progress: Pick<Progress, "phase" | "doing"> | undefined
 export class Pass {
   readonly spent: Spent = { turns: 0, usage: noUsage() };
   readonly progress: Progress = { phase: "starting", since: Date.now(), doing: "", unread: 0 };
+  /** The checks that the child and its own children ran, and what changed files. */
+  readonly receipts = new Receipts();
   private readonly process: PiProcess;
   private readonly onChange: () => void;
   private readonly onEnd: (outcome: Outcome) => void;
   private readonly onAnswer: () => void;
+  private readonly onLong: () => void;
   private readonly refuses: Launch["refuses"];
+  private readonly passOn: Launch["passOn"];
   private readonly watch: NodeJS.Timeout;
   /** Resolves when the brief is on its way. A message that comes earlier waits for it. */
   private readonly briefed: Promise<void>;
@@ -145,23 +188,31 @@ export class Pass {
   private seenBytes = 0;
   private watchers = 0;
   private threw = { times: 0, first: "" };
+  /** The tool calls at work, by id. */
+  private readonly commands = new Map<string, Command>();
 
-  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: () => void = () => {}) {
+  /** `onLong` runs when a command begins to count as long, and when such a one has ended. */
+  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: () => void = () => {}, onLong: () => void = () => {}) {
     this.onAnswer = onAnswer;
+    this.onLong = onLong;
     this.onChange = onChange;
     this.onEnd = onEnd;
     this.byProvider = launch.stop;
     this.refuses = launch.refuses;
+    this.passOn = launch.passOn;
     this.process = new PiProcess({
       args: launch.args,
       cwd: launch.cwd,
       env: launch.env,
       // Each piece of an answer is a line of its own. They are parsed only while somebody watches.
-      wants: (head) => wantsLine(head) || (this.watchers > 0 && head.startsWith('{"type":"message_update"')),
+      wants: (head) => {
+        return !this.follow(head) || wantsLine(head) || (this.watchers > 0 && head.startsWith('{"type":"message_update"'));
+      },
       onRecord: (record) => this.record(record),
       onExit: (exit) => this.exit(exit),
     });
-    this.watch = setInterval(() => this.checkStall(launch.stallMs), Math.min(WATCH_MS, launch.stallMs));
+    const { stallMs, commandMs } = launch;
+    this.watch = setInterval(() => (this.checkStall(stallMs), this.checkCommands(commandMs)), Math.min(WATCH_MS, stallMs, commandMs));
     this.watch.unref();
     this.briefed = this.brief(launch, prompt);
   }
@@ -194,7 +245,7 @@ export class Pass {
   private async allow(): Promise<void> {
     await this.briefed;
     if (this.outcome) return;
-    const why = await this.refusal().catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${error.message}` : undefined));
+    const why = await this.refusal().catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${inert(error.message)}` : undefined));
     if (why) throw new Error(`Nothing was sent. ${why}`);
   }
 
@@ -207,6 +258,11 @@ export class Pass {
     return this.byProvider;
   }
 
+  /** The commands that have taken longer than the settings allow without a word. */
+  get long(): Command[] {
+    return [...this.commands.values()].filter((command) => command.long !== "no");
+  }
+
   /** Keeps `progress.live` up to date until the returned function is called. */
   watchLive(): () => void {
     this.watchers += 1;
@@ -217,7 +273,7 @@ export class Pass {
   }
 
   /** Hands the child a message for its next step, where the session may send to its model. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
-  async steer(message: string): Promise<"read" | "taken" | "over"> {
+  async steer(message: string, onRead: () => void = () => {}): Promise<"read" | "taken" | "over"> {
     if (this.outcome) return "over";
     await this.allow();
     // The pass can have ended meanwhile, and its process still be there.
@@ -225,7 +281,7 @@ export class Pass {
     this.progress.unread += 1;
     this.onChange();
     try {
-      if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" })) !== "handled") return "read";
+      if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" }, onRead)) !== "handled") return "read";
       this.progress.unread -= 1;
       return "taken";
     } catch {
@@ -235,13 +291,13 @@ export class Pass {
   }
 
   /** Cuts the child's current step short and gives it the message at once. */
-  async interrupt(message: string): Promise<"read" | "taken" | "over"> {
+  async interrupt(message: string, onRead?: () => void): Promise<"read" | "taken" | "over"> {
     await this.allow();
     if (this.outcome) return "over";
     this.open += 1;
     try {
       await this.process.request({ type: "abort" });
-      return await this.steer(message);
+      return await this.steer(message, onRead);
     } catch {
       return "over";
     } finally {
@@ -256,8 +312,11 @@ export class Pass {
     this.process.kill();
   }
 
-  /** Resolves with pi's word on what became of the message. */
-  private async submit(command: Record<string, unknown>): Promise<string | undefined> {
+  /**
+   * Resolves with pi's word on what became of the message. `onRead` runs with that word, where the model gets the message: an answer or a stop can stand
+   * right behind it, and is read before the promise resolves.
+   */
+  private async submit(command: Record<string, unknown>, onRead: () => void = () => {}): Promise<string | undefined> {
     this.open += 1;
     let answered = false;
     let became: string | undefined;
@@ -274,6 +333,7 @@ export class Pass {
           this.settled = false;
           this.begun = true;
         }
+        if (disposition !== "handled") onRead();
         close();
         // pi starts no run for such a message, so no `agent_settled` follows. The extension can start one by itself, as a command does. Another message
         // that is still on its way decides for itself, and a run that has started may take its time to its first request.
@@ -306,6 +366,10 @@ export class Pass {
   private report(text: unknown): void {
     const report = parseReport(text);
     if (report?.type === "usage") addUsage(this.spent.usage, report.usage);
+    if (report?.type === "check" || report?.type === "change") {
+      this.receipts.add(report);
+      this.passOn(report);
+    }
     if (report?.type !== "pending") return;
     this.pendingWork = report.count;
     this.maybeFinish();
@@ -337,8 +401,13 @@ export class Pass {
         break;
       // The tools of the step before are through, and the model has the word from here on, also while it has sent nothing.
       case "turn_start":
+        for (const [id, { caller }] of this.commands) if (caller === undefined) this.over(id);
         this.enter("model");
         break;
+      case "tool_execution_start":
+        return this.called(String(record.toolCallId), String(record.toolName), Object.values((record.args as object | undefined) ?? {}).find((v) => typeof v === "string"));
+      case "tool_execution_end":
+        return this.over(String(record.toolCallId));
       case "auto_retry_start":
         this.enter("model");
         this.quietSince += Number(record.delayMs) || 0;
@@ -387,8 +456,7 @@ export class Pass {
     if (message.provider && message.model) this.progress.model = `${message.provider}/${message.model}`;
     const call = partsOf(message).findLast((p) => p.type === "toolCall");
     if (call) {
-      const first = Object.values(call.arguments ?? {}).find((v) => typeof v === "string") ?? "";
-      this.progress.doing = `${call.name ?? "tool"} ${String(first)}`.replace(/\s+/g, " ").trim().slice(0, 120);
+      this.progress.doing = inWords(call.name, Object.values(call.arguments ?? {}).find((v) => typeof v === "string"));
       this.enter("tools");
     } else {
       this.progress.doing = textOf(message).replace(/\s+/g, " ").slice(0, 120);
@@ -410,6 +478,48 @@ export class Pass {
     } else if (Date.now() - this.quietSince > stallMs) {
       this.fail(`its model sent nothing for ${Math.round(stallMs / 60_000)} minutes`);
     }
+  }
+
+  /** Follows the tool calls. False where a long id leaves no room for the rest in the first bytes, and then the whole line is read. */
+  private follow(head: string): boolean {
+    const [, edge, id = "", tool = ""] = CALL.exec(head) ?? [];
+    if (edge === "end") this.over(id);
+    if (edge === "start") this.called(id, tool, firstText(head));
+    return edge !== undefined || !head.startsWith('{"type":"tool_execution_') || head.startsWith('{"type":"tool_execution_update"');
+  }
+
+  private called(id: string, tool: string, first: unknown): void {
+    const command: Command = { what: inWords(tool, first), since: Date.now(), caller: CALLER.exec(id)?.[1], delegates: AGENT_TOOLS.includes(tool), long: "no" };
+    this.commands.set(id, command);
+    const script = this.commands.get(command.caller ?? "");
+    if (script && command.delegates) script.rests = { calls: (script.rests?.calls ?? 0) + 1, since: script.rests?.since ?? command.since };
+  }
+
+  /**
+   * Marks each command that has taken too long by now. A script counts from its start, whatever it ran since, but not while it waits for children. The words
+   * of a call that it made say more than its own. So a call that can still become long gets half of the time ahead of the script.
+   */
+  private checkCommands(commandMs: number): void {
+    const calls = [...this.commands];
+    const age = ({ since }: Command): number => Date.now() - since;
+    const speaks = (script: string, call: Command): boolean => call.caller === script && (call.long !== "no" || age(call) > commandMs || (age(call) > commandMs / 2 && age(this.commands.get(script)!) < commandMs * 1.5));
+    const late = calls.filter(([id, call]) => call.long === "no" && !call.delegates && !call.rests && age(call) > commandMs && !calls.some(([, one]) => speaks(id, one)));
+    for (const [, command] of late) command.long = "untold";
+    if (late.length && !this.outcome) this.onLong();
+  }
+
+  private over(id: string): void {
+    const command = this.commands.get(id);
+    if (!command) return;
+    this.commands.delete(id);
+    const script = this.commands.get(command.caller ?? "");
+    // The session has heard of the script by this call, so the script counts anew.
+    if (script && command.long !== "no") script.since = Date.now();
+    if (script?.rests && command.delegates && (script.rests.calls -= 1) === 0) {
+      script.since += Date.now() - script.rests.since;
+      script.rests = undefined;
+    }
+    if (command.long !== "no") this.onLong();
   }
 
   private exit(exit: Exit): void {

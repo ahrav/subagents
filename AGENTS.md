@@ -13,7 +13,7 @@ a `pi --mode rpc` process of its own. `docs/design.md` lists the parts, the rule
 - After a change to `transcript.ts`, `reader.ts`, `steps.ts` or `screen.ts`, run `npm run bench:ui` there and look at the screen
   in a terminal at 140, 80 and 40 columns.
 - After a change to `process.ts`, `pass.ts`, `manager.ts` or `inbox.ts`, run `npm run bench` there and compare with the table
-  in `README.md`.
+  in `docs/performance.md`.
 - A test that starts pi goes through `tests/support/session.mjs`. That harness removes every credential, so a test runs
   on the scripted provider alone.
 - Each rule in `docs/design.md` has a test. A new rule comes with one.
