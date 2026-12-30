@@ -260,7 +260,7 @@ await run("a message in line behind a reload still starts its pass, and what the
   assert.deepEqual(fs.readFileSync(`${s.log}.passes`, "utf8").trim().split("\n"), ["begun kid 1", "ended kid 1", "begun filler 1", "begun kid 2", "ended filler 1", "ended kid 2"]);
 });
 
-await run("a reload that brings another version of this package ends a child at work and tells the session", { extensions: { "again.ts": RELOAD, "older.ts": `export default (pi) => pi.on("session_shutdown", () => { const key = Symbol.for("subagents.parked"); const older = (value) => value && { ...value, version: 0 }; let slot = older(globalThis[key]); Object.defineProperty(globalThis, key, { configurable: true, get: () => slot, set: (value) => void (slot = older(value)) }); });` } }, async (s) => {
+await run("a reload that brings another version of this package ends a child at work and tells the session", { extensions: { "again.ts": RELOAD, "older.ts": `export default (pi) => pi.on("session_shutdown", () => { const key = Symbol.for("subagents.parked"); const older = (value) => value && { ...value, version: 2 }; let slot = older(globalThis[key]); Object.defineProperty(globalThis, key, { configurable: true, get: () => slot, set: (value) => void (slot = older(value)) }); });` } }, async (s) => {
   await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   await s.settled(1);

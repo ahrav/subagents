@@ -243,8 +243,8 @@ An extension can meet this one on `pi.events`:
 The results of the three `Agent` tools and the message `subagents-notice` name their children in `details.children`, each
 with id, name, state and pass. On `steer_subagent`, `details.became` is `read`, `brief`, `resumed`, `taken` or `stopped`. A
 child's environment has the id of the session that started it in `PI_SUBAGENT_PARENT_SESSION`, and the first line of its
-session file has the path of that session's file in `parentSession`. By that a program that looks through session files
-tells the file of a child from yours.
+session file has the path of that session's file, where it has one, in `parentSession`. By that a program that looks
+through session files tells the file of a child from yours.
 
 [pi-relay](https://github.com/ahrav/pi-relay) uses the first and the last of these events.
 

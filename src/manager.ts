@@ -159,8 +159,6 @@ function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord
 
 const actual = (child: Child, pass: Pass): { model: string; effort: string } => ({ model: pass.progress.model ?? child.model, effort: pass.progress.effort ?? child.effort });
 
-/** The models that the user holds the session to, as text. */
-const listOf = (ctx: ExtensionContext): string => ctx.scopedModels.map((s) => refOf(s.model as AnyModel)).join(",");
 const active = (c: Saved): boolean => c.state === "queued" || c.state === "running";
 
 /** What a child runs on now, or gave its last answer on. */
@@ -191,6 +189,21 @@ export function shorten(text: string, chars: number, where: string): string {
 }
 
 /** Owns every child of one session, across `/reload`. `bind` gives it the live extension API; nothing else of it holds one. */
+/**
+ * Puts the parent into the first line of a session file that an earlier version of this package began without it, since pi writes that line once. No process of
+ * the child runs at this point. Where something wrote to the file meanwhile, it stays as it is until the next start.
+ */
+function nameParent(file: string, parent: string): void {
+  const bytes = fs.readFileSync(file);
+  const end = bytes.indexOf("\n");
+  const head = JSON.parse(bytes.toString("utf8", 0, end)) as { type: string; parentSession?: string };
+  if (head.type !== "session" || head.parentSession !== undefined) return;
+  const next = `${file}.next`;
+  fs.writeFileSync(next, Buffer.concat([Buffer.from(JSON.stringify({ ...head, parentSession: parent })), bytes.subarray(end)]), { mode: fs.statSync(file).mode });
+  if (fs.statSync(file).size === bytes.length) fs.renameSync(next, file);
+  else fs.rmSync(next);
+}
+
 export class Manager {
   /** True once the user has opened the screen, which then needs no more pointing at. */
   screenSeen = false;
@@ -210,8 +223,6 @@ export class Manager {
   /** What a child that ended during a reload still has to write to the session. */
   private owed: Array<(pi: ExtensionAPI) => void> = [];
   private ctx: ExtensionContext | undefined;
-  /** The list of models that this session read from the settings although its parent has none. It counts as no list until another one takes its place. */
-  private voided: string | undefined;
   /** Where children keep their sessions while the main session keeps none. */
   private scratch: string | undefined;
 
@@ -231,7 +242,6 @@ export class Manager {
     const header = ctx.sessionManager.getHeader();
     const [id, ...parent] = (process.env[PARENT_FILE_ENV] ?? "").split(" ");
     if (header && header.id === id) header.parentSession ??= parent.join(" ");
-    this.voided ??= process.env[NEAR_ENV] === ctx.sessionManager.getSessionId() ? listOf(ctx) : "";
     const { config, problems, blocked } = loadConfig(this.agentDir);
     this.config = config;
     this.blocked = blocked;
@@ -674,13 +684,9 @@ export class Manager {
     try {
       // Behind a stop or a throttle a guard in the child goes on to a model of its own order, which the user's list can lack. The child's requests go there
       // already. So a message may too, at the provider of the model that the child was started on and while the session may use that one.
-      const { ctx } = this.live();
-      const listed = this.models(ctx).usable.some((m) => refOf(m) === ref);
-      const now = ctx.modelRegistry.find(there.provider, there.id) as AnyModel | undefined;
-      const moved = ref !== child.model && !listed && refOf(this.modelOf(child)).startsWith(`${there.provider}/`) ? now : undefined;
-      // A model on the user's list keeps the address that it had when the list was made, so the registry says where it is now.
-      const here = moved ?? this.modelOf(child, ref);
-      if ((now ?? here).baseUrl === there.baseUrl) return undefined;
+      const listed = this.models(this.live().ctx).usable.some((m) => refOf(m) === ref);
+      const moved = ref !== child.model && !listed && refOf(this.modelOf(child)).startsWith(`${there.provider}/`) ? this.live().ctx.modelRegistry.find(there.provider, there.id) : undefined;
+      if (((moved as AnyModel | undefined) ?? this.modelOf(child, ref)).baseUrl === there.baseUrl) return undefined;
     } catch {
       return `${child.name} runs on ${ref}, and this session cannot use that model now.`;
     }
@@ -692,7 +698,7 @@ export class Manager {
    * choice that names no provider keeps to the one that the session runs on.
    */
   private models(ctx: ExtensionContext): { usable: AnyModel[]; near: boolean } {
-    const near = ctx.scopedModels.length === 0 || listOf(ctx) === this.voided;
+    const near = process.env[NEAR_ENV] === ctx.sessionManager.getSessionId() || ctx.scopedModels.length === 0;
     return { near, usable: near ? (ctx.modelRegistry.getAvailable() as AnyModel[]) : ctx.scopedModels.map((s) => s.model as AnyModel) };
   }
 
@@ -790,13 +796,14 @@ export class Manager {
     }
     // This session can be held to fewer models than the settings list, and so is a child that starts children.
     const { near } = this.models(ctx);
-    if (!near) args.push("--models", listOf(ctx));
+    if (!near) args.push("--models", ctx.scopedModels.map((s) => refOf(s.model as AnyModel)).join(","));
     // This session's word on trust, a yes or a no, is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
-    const own = fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd);
-    if (own) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
+    if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
     const parentFile = ctx.sessionManager.getSessionFile();
-    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near && own ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${parentFile}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    const file = this.file(child);
+    if (parentFile !== undefined && file) nameParent(file, parentFile);
+    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${parentFile}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 

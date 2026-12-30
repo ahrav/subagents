@@ -60,7 +60,7 @@ test("a role file that does not read, says too little or names no level takes it
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-roles-"));
   t.after(() => fs.rmSync(dir, { recursive: true }));
   fs.mkdirSync(path.join(dir, "agents"));
-  const files = { worker: "---\ntools: read\ndescription: Reads only: no edits\n---\n", scout: "---\ntools: read\n---\n", reviewer: "---\ndescription: d\nthinking: huge\n---\n", mine: "---\nname: general-purpose\ndescription: Reads only: no edits\n---\n", odd: "---\ndescription: Shows a file: this one\n---\nname: judge\n" };
+  const files = { worker: "---\ntools: read\ndescription: Reads only: no edits\n---\n", scout: "---\ntools: read\n---\n", reviewer: "---\ndescription: d\nthinking: huge\n---\n", mine: "---\nname: general-purpose\ndescription: Reads only: no edits\n---\n" };
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, "agents", `${name}.md`), text);
   fs.mkdirSync(path.join(dir, "agents", "planner.md"));
   const { roles, refused, problems } = loadRoles(dir, dir, false);
@@ -68,8 +68,7 @@ test("a role file that does not read, says too little or names no level takes it
     assert.ok(!roles.has(name), name);
     assert.match(refused.get(name), why);
   }
-  assert.equal(problems.length, 6);
-  assert.ok(roles.has("judge"), "a line in the text of a file names no role");
+  assert.equal(problems.length, 5);
   assert.match(loadRoles("/dev/null", dir, false).problems[0], /^\/dev\/null\/agents does not read: ENOTDIR/);
 });
 

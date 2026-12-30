@@ -120,9 +120,8 @@ function readDir(dir: string, { roles, refused, problems }: Roles, ofUser = fals
       const refusal = error instanceof Refused ? error : undefined;
       const message = refusal?.message ?? `${file} does not read: ${(error as Error).message}`;
       problems.push(message);
-      // A file that does not parse can still have a line with its name ahead of its text.
-      const head = /^---\r?\n([^]*?)\r?\n---/.exec(text)?.[1] ?? "";
-      const declared = /^name:[ \t]*["']?([^"'\r\n]+?)["']?[ \t]*$/m.exec(head)?.[1];
+      // A file that does not parse can still have a line with its name.
+      const declared = /^name:[ \t]*["']?([^"'\r\n]+?)["']?[ \t]*$/m.exec(text)?.[1];
       for (const role of refusal ? [refusal.role] : new Set([path.basename(name, ".md"), ...(declared ? [declared] : [])])) {
         roles.delete(role);
         refused.set(role, message);

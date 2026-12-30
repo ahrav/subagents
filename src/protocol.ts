@@ -6,7 +6,7 @@ export const DEPTH_ENV = "PI_SUBAGENTS_DEPTH";
 export const PARENT_ENV = "PI_SUBAGENT_PARENT_SESSION";
 /** The id of a child and, behind a space, the session file of the session that started it. */
 export const PARENT_FILE_ENV = "PI_SUBAGENTS_PARENT_FILE";
-/** The id of a child in its parent's folder whose parent has no list of models. The settings, which the child reads anew, can have one that the user emptied in the parent. */
+/** The id of a child whose parent has no list of models. The settings, which the child reads anew, can have one that the user emptied in the parent. */
 export const NEAR_ENV = "PI_SUBAGENTS_NEAR";
 
 /**
