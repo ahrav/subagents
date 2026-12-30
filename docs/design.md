@@ -33,7 +33,9 @@ The design follows a review of how subagent tools were used across a large set o
 | `process.ts` | The `pi --mode rpc` process |
 | `inbox.ts` | When finished work reaches the parent |
 | `waits.ts` | `wait_for` |
+| `tags.ts` | The tags around a result and a wait, and foreign text without its imitations of them |
 | `ladder.ts` | In a child: steps effort down at rate limits |
+| `writes.ts` | In a child: refuses a `write` over what the child has not seen |
 | `view.ts` | Strip above the prompt, how calls and results are drawn, `/subagents` |
 | `screen.ts` | The screen: layout, keys, mouse |
 | `reader.ts` | The window onto a run: scrolling, selection, open steps |
@@ -111,6 +113,11 @@ The design follows a review of how subagent tools were used across a large set o
 28. The first line of a new child's session file names the file of the session that
     started it, where that session has one. Without that the newest file can pass for
     the user's own session.
+29. Text of a child, a provider or a command opens and closes no tag of a result or a
+    wait in what a model reads: the first sign of each imitation is written as `&lt;`.
+    Facts in the head of a tag are escaped too, since a model wrote the name and the
+    task. The task is that of the last call that named one, and minutes and turns are
+    both those of the last pass.
 
 ## Plan
 

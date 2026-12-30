@@ -1,6 +1,7 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import type { Inbox } from "./inbox.ts";
 import { shorten } from "./manager.ts";
+import { tag } from "./tags.ts";
 
 export interface WaitRequest {
   command: string;
@@ -56,7 +57,8 @@ export class Waits {
     this.waits.set(wait.id, wait);
     void this.run(wait, ctx).then((news) => {
       if (!this.waits.delete(wait.id)) return;
-      if (news) this.inbox.add({ id: wait.id, render: (chars) => `<wait id="${wait.id}" label="${request.label}">\n${news}\n${shorten(wait.last, Math.min(chars, OUTPUT_CHARS), "run the command again for all of it")}\n</wait>`.replace(/\n{2,}/g, "\n") });
+      const body = (chars: number): string => `${news}\n${shorten(wait.last, Math.min(chars, OUTPUT_CHARS), "run the command again for all of it")}`.replace(/\n{2,}/g, "\n").trimEnd();
+      if (news) this.inbox.add({ id: wait.id, render: (chars) => tag("wait", { id: wait.id, label: request.label }, body(chars)) });
       this.onChange();
     });
     this.onChange();
@@ -76,7 +78,7 @@ export class Waits {
   close(why?: string): void {
     for (const wait of [...this.waits.values()]) {
       this.cancel(wait.id);
-      if (why) this.inbox.add({ id: wait.id, render: () => `<wait id="${wait.id}" label="${wait.request.label}">\nStopped: ${why}. Start it again if it still matters: ${wait.request.command}\n</wait>` });
+      if (why) this.inbox.add({ id: wait.id, render: () => tag("wait", { id: wait.id, label: wait.request.label }, `Stopped: ${why}. Start it again if it still matters: ${wait.request.command}`) });
     }
   }
 

@@ -6,6 +6,7 @@ import { type Child, Manager, refTo } from "./manager.ts";
 import { Strip, describe, drawn, registerView } from "./view.ts";
 import { EFFORTS, type Effort } from "./models.ts";
 import { type Became, type Details, REPORT_KEY, depth } from "./protocol.ts";
+import { inert } from "./tags.ts";
 import { Waits } from "./waits.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
@@ -90,7 +91,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
       if (params.resume) {
         const child = manager.find(params.resume);
         if (child.state === "running" || child.state === "queued") throw new Error(`${child.name} is still at work. Use steer_subagent.`);
-        notes = manager.resume(child, params.prompt, params.against === undefined ? undefined : manager.find(params.against), asked);
+        notes = manager.resume(child, params.prompt, params.against === undefined ? undefined : manager.find(params.against), { ...asked, label: params.description });
         children = [child];
       } else {
         ({ children, notes } = manager.launch({ role: "worker", ...asked, prompt: params.prompt, label: params.description, ...(params.against === undefined ? {} : { against: params.against }) }));
@@ -138,7 +139,7 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
     async execute(_id, params, signal) {
       if (params.agent_id === undefined) {
         const last = manager.list().slice(-40);
-        return about(last.map(describe).join("\n") || "No subagent has been started.", last);
+        return about(inert(last.map(describe).join("\n")) || "No subagent has been started.", last);
       }
       const child = manager.find(params.agent_id);
       if (params.wait) await attend([child], signal);
@@ -164,8 +165,8 @@ function registerWait(pi: ExtensionAPI, waits: Waits): void {
       cancel: Type.Optional(Type.String({ description: "Id of a wait to cancel, in place of command" })),
     }),
     async execute(_id, params, _signal, _update, ctx) {
-      if (params.cancel) return text(waits.cancel(params.cancel) ? `${params.cancel} is cancelled.` : `${params.cancel} is not running. Running: ${waits.list().join("; ") || "none"}.`);
-      if (!params.command) return text(waits.list().join("\n") || "Nothing is being waited for.");
+      if (params.cancel) return text(inert(waits.cancel(params.cancel) ? `${params.cancel} is cancelled.` : `${params.cancel} is not running. Running: ${waits.list().join("; ") || "none"}.`));
+      if (!params.command) return text(inert(waits.list().join("\n")) || "Nothing is being waited for.");
       const id = waits.start(
         {
           command: params.command,

@@ -2,6 +2,7 @@ import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
 import { REPORT_KEY, addUsage, noUsage, parseReport } from "./protocol.ts";
 import { type Ended, standingStop } from "./stops.ts";
+import { inert } from "./tags.ts";
 
 export type State = "queued" | "running" | "done" | "failed" | "stopped";
 
@@ -194,7 +195,7 @@ export class Pass {
   private async allow(): Promise<void> {
     await this.briefed;
     if (this.outcome) return;
-    const why = await this.refusal().catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${error.message}` : undefined));
+    const why = await this.refusal().catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${inert(error.message)}` : undefined));
     if (why) throw new Error(`Nothing was sent. ${why}`);
   }
 

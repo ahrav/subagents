@@ -155,6 +155,9 @@ here.
 - A child succeeds when its last message stopped by itself and holds text. Anything else is a failure. The failure
   carries the text so far and the path of the session, and a message to the child continues it. It says how many messages
   the child had not read.
+- The head of a result names the child, its state and its task. Minutes and turns there are those of the last pass. Text of a
+  child or a command that imitates the tags of a result arrives with `&lt;` in place of `<`, so nothing but this package opens
+  or closes a result.
 - When a provider stops a child's request for its content, the result gives the provider's words. A call with the same
   brief is then refused under every name, role and model, in this session, its later runs and its forks. While the child
   is still being sent again, such a call is refused too, and it may go out once an answer has come.

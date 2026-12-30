@@ -14,6 +14,7 @@ import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstMod
 import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, ROLES_EVENT, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
+import { inert, tag } from "./tags.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
 
 const ENTRY = "subagents";
@@ -51,7 +52,10 @@ export interface Saved {
   freed?: string[];
   /** The model and level that gave the last answer, where they differ from the launch. */
   ran?: { model: string; effort: string };
+  /** Of all its passes. */
   spent: Spent;
+  /** Of its last pass alone. */
+  turns?: number;
   /** The id of the child that works on the same brief on another model family. */
   twin?: string;
 }
@@ -96,8 +100,8 @@ export interface Launched {
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, twin } = c;
-  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(twin === undefined ? {} : { twin }) };
+  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, turns, twin } = c;
+  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(turns === undefined ? {} : { turns }), ...(twin === undefined ? {} : { twin }) };
 };
 
 /**
@@ -124,7 +128,7 @@ class StoppedBrief extends Error {
   readonly stop: string;
   constructor(name: string, stop: string, atWork: boolean) {
     const next = atWork ? `"${name}" is still at work on it. Wait for its result.` : "A stopped request does not go out again under another name, role or model. Report the stop.";
-    super(`Nothing went out: the provider stopped this same brief in "${name}" (${stop}). ${next}`);
+    super(`Nothing went out: the provider stopped this same brief in "${name}" (${inert(stop)}). ${next}`);
     this.stop = stop;
   }
 }
@@ -289,10 +293,10 @@ export class Manager {
   }
 
   find(nameOrId: string): Child {
-    const child = this.children.get(this.byName.get(nameOrId) ?? nameOrId);
+    const child = this.children.get(this.byName.get(inert(nameOrId)) ?? nameOrId);
     if (child) return child;
     const names = this.list().map((c) => c.name);
-    throw new Error(`No subagent is called "${nameOrId}". ${names.length ? `There are: ${names.slice(-20).join(", ")}.` : "None has been started."}`);
+    throw new Error(`No subagent is called "${inert(nameOrId)}". ${names.length ? `There are: ${names.slice(-20).join(", ")}.` : "None has been started."}`);
   }
 
   /** What a record says of a provider's stop. A process that was killed wrote no end of its children, so the session file of such a child tells it. A file that does not read counts as a stop. */
@@ -360,7 +364,7 @@ export class Manager {
   private refuseBehindStop(child: Child): void {
     if (!GIVEN?.alone && this.config.extensions === "all") return;
     const stop = child.pass ? child.pass.stopped : (child.stop ?? this.stopIn(child));
-    if (stop !== undefined) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${stop}), and a message would send it again. Report the stop.`);
+    if (stop !== undefined) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${inert(stop)}), and a message would send it again. Report the stop.`);
   }
 
   launch(request: LaunchRequest): Launched {
@@ -378,7 +382,8 @@ export class Manager {
       const { model: _named, ...rest } = request;
       choices.push(this.choose(rest, role, ctx, new Set([...avoid, familyOf(first.model)]), true));
     }
-    const base = request.name?.trim() || this.freeName(role.name);
+    // The name stands in results and in other text for the model.
+    const base = inert(request.name?.trim() ?? "") || this.freeName(role.name);
     const names = request.pair ? choices.map((c) => `${base}-${familyOf(c.model)}`) : [base];
     for (const name of names) {
       // A name and an id reach a child in the same way.
@@ -440,8 +445,8 @@ export class Manager {
     ];
     if (other.length) throw new Error(`Nothing was sent. ${child.name} goes on ${other.join(" and ")}, as it was started. Start a new subagent for anything else.`);
     const kept = Object.entries({ role: [asked.role, child.role], level: [asked.thinking ?? effort, child.effort], name: [asked.name?.trim(), child.name] }).filter(([, [wish, has]]) => wish && wish !== has);
-    child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${against.text ?? this.lastText(against)}` : message);
-    this.enqueue([child], asked.call);
+    child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${inert(against.text ?? this.lastText(against))}` : message);
+    this.enqueue([child], asked.call, asked.label);
     return kept.length ? [`${child.name} keeps what it was started with: ${kept.map(([what, [, has]]) => `${what} ${has}`).join(", ")}.`] : [];
   }
 
@@ -539,8 +544,10 @@ export class Manager {
   private render(child: Child, chars: number): string {
     const minutes = ((child.endedAt ?? Date.now()) - child.startedAt) / 60_000;
     const ran = ranOn(child);
-    const facts = [`role="${child.role}"`, `model="${ran.model}"`, `effort="${ran.effort}"`, `minutes="${minutes.toFixed(1)}"`, `turns="${child.spent.turns}"`];
-    const lines = [`<subagent name="${child.name}" state="${child.state}" ${facts.join(" ")}>`];
+    // Minutes and turns are both of the last pass. A record of an earlier version has the turns of all.
+    const turns = child.pass?.spent.turns ?? child.turns ?? child.spent.turns;
+    const facts = { name: child.name, state: child.state, role: child.role, model: ran.model, effort: ran.effort, minutes: minutes.toFixed(1), turns: String(turns), task: child.label };
+    const lines: string[] = [];
     if (child.pass) {
       const { phase, doing, unread } = child.pass.progress;
       lines.push(`At work: ${phase}${doing ? `, ${doing}` : ""}.${unread ? ` ${unread} message(s) not read yet.` : ""}`);
@@ -557,8 +564,7 @@ export class Manager {
     const text = active(child) ? "" : (child.text ?? this.lastText(child));
     if (text) lines.push(child.state === "done" ? "" : "Its last words:", shorten(text, chars, `whole answer at the end of ${file ?? "its session"}`));
     if (child.state !== "done" && file) lines.push(`Session: ${file}`);
-    lines.push("</subagent>");
-    return lines.filter((l, i) => l || i > 1).join("\n");
+    return tag("subagent", facts, lines.filter((l, i) => l || i > 0).join("\n"));
   }
 
   /** The last assistant text in the child's session file, for a child that ended before this process started. */
@@ -700,14 +706,15 @@ export class Manager {
     this.byName.set(child.name, child.id);
   }
 
-  /** Puts every child in line before any starts, because a start takes each child it finds in line. Other extensions hear of each ahead of that. */
-  private enqueue(children: Child[], call: string | undefined): void {
+  /** Puts every child in line before any starts, because a start takes each child it finds in line. Other extensions hear of each ahead of that. `label` is the task of the pass where a call names a new one. */
+  private enqueue(children: Child[], call: string | undefined, label?: string): void {
     const { pi } = this.live();
     for (const child of children) {
       // A result that the session has not had yet stays on its way, as it is now. That of a twin can still wait for the other's.
       const was = { ...child };
       const waits = was.twin !== undefined && was.passes === 1 && !was.told && was.text !== undefined;
       if (this.inbox.withdraw(child.id) || waits) this.inbox.add({ id: `${child.id} ${was.passes}`, about: () => refTo(was), render: (chars) => this.render(was, chars) });
+      if (label) child.label = label;
       child.state = "queued";
       child.ended = new Promise((resolve) => (child.resolveEnded = resolve));
       delete child.error;
@@ -804,6 +811,7 @@ export class Manager {
     child.state = outcome.state;
     child.text = outcome.text;
     child.endedAt = at;
+    child.turns = pass?.spent.turns ?? 0;
     const ran = pass ? actual(child, pass) : child;
     if (pass) {
       if (outcome.stop !== undefined) child.stop = outcome.stop;

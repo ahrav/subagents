@@ -6,6 +6,7 @@ import { baseName } from "./models.ts";
 import { activity } from "./pass.ts";
 import { openScreen } from "./screen.ts";
 import { age, ends, oneLine } from "./steps.ts";
+import { unquoted } from "./tags.ts";
 import type { Waits } from "./waits.ts";
 
 const WIDGET = "subagents";
@@ -136,11 +137,11 @@ export class Strip {
 export function noticeText(content: string, options: Pick<MessageRenderOptions, "expanded" | "keyHint">, theme: Pick<Theme, "fg">): string {
   const lines = content.split("\n").filter((l) => !/^<\/(subagent|wait)>$/.test(l));
   const styled = lines.map((line) => {
-    const head = /^<(subagent|wait) (?:name|id)="([^"]*)"(?: state="([^"]*)")?(?:.*minutes="([^"]*)")?(?:.*label="([^"]*)")?/.exec(line);
+    const head = /^<(subagent|wait) (?:name|id)="([^"]*)"(?: state="([^"]*)")?(?:.*minutes="([^"]*)")?(?:.*(?:label|task)="([^"]*)")?/.exec(line);
     if (!head) return line;
-    const [, , name = "", state = "", minutes, label] = head;
+    const [, , name = "", state = "", minutes, label = ""] = head;
     const colour = state === "failed" ? "error" : state === "stopped" ? "warning" : "success";
-    return `${theme.fg(colour, "●")} ${name}${label ? ` ${label}` : ""} ${theme.fg("dim", [state, minutes && `${minutes} min`].filter(Boolean).join(", "))}`.trimEnd();
+    return `${theme.fg(colour, "●")} ${unquoted(name)}${label && ` ${unquoted(label)}`} ${theme.fg("dim", [state, minutes && `${minutes} min`].filter(Boolean).join(", "))}`.trimEnd();
   });
   if (options.expanded || styled.length <= PREVIEW_LINES) return styled.join("\n");
   return [...styled.slice(0, PREVIEW_LINES), theme.fg("dim", `${styled.length - PREVIEW_LINES} more lines, ${options.keyHint("app.tools.expand", "to expand")}`)].join("\n");
