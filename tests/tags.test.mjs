@@ -49,8 +49,8 @@ await run("the head of a result names its task, and minutes and turns are those 
   await s.prompt(
     call("Agent", { description: 'Fix the "parser" <now>', name: "kid", prompt: script(call("bash", { command: "true" }), { text: "one" }), run_in_background: false }),
     call("Agent", { description: "Name what is left", resume: "kid", prompt: script({ text: "two" }), run_in_background: false }),
-    call("steer_subagent", { agent_id: "kid", message: script(call("bash", { command: "until [ -e go ]; do sleep 0.1; done" }), { text: "three" }) }),
-    call("bash", { command: "sleep 2" }),
+    call("steer_subagent", { agent_id: "kid", message: script(call("bash", { command: "touch up; until [ -e go ]; do sleep 0.1; done" }), { text: "three" }) }),
+    call("bash", { command: "until [ -e up ]; do sleep 0.1; done; sleep 0.3" }),
     call("get_subagent_result", { agent_id: "kid" }),
     call("bash", { command: "touch go" }),
     { text: "ok" },

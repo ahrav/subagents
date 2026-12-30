@@ -236,8 +236,8 @@ await run("after an abort, results wait for the user's next message", {}, async 
   await s.rpc({ type: "abort" });
   s.broken = ["aborted"];
   await s.settled(1);
-  await sleep(2500);
-  assert.equal(s.requests(1).length, 1);
+  await until(() => s.requests(1).length === 1 && !alive(s.requests(1)[0].pid), "the end of the child");
+  await sleep(500);
   assert.deepEqual([s.requests(0).length, s.notices().length], [2, 0], "nothing woke the session");
   await s.prompt({ text: "back" });
   await s.settled(2);

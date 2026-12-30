@@ -247,7 +247,8 @@ export function run(name, options, body) {
       await body(s);
       await s.idle();
     } catch (error) {
-      error.message += `\nresults: ${JSON.stringify(s.results("Agent")).slice(0, 2000)}\nnotices: ${JSON.stringify(s.notices()).slice(0, 2500)}\nstderr: ${s.stderr.slice(-1500)}\nlast: ${JSON.stringify(s.records.slice(-4)).slice(0, 2000)}`;
+      const asked = s.requests().filter((r) => r.depth > 0).map(({ at, pid, model, last }) => `${at - s.from} ms: ${model}, process ${pid}${alive(pid) ? "" : " (ended)"}, ${last.slice(0, 80)}`);
+      error.message += `\nafter ${Date.now() - s.from} ms, requests of children: ${JSON.stringify(asked)}\nresults: ${JSON.stringify(s.results("Agent")).slice(0, 2000)}\nnotices: ${JSON.stringify(s.notices()).slice(0, 2500)}\nstderr: ${s.stderr.slice(-1500)}\nlast: ${JSON.stringify(s.records.slice(-4)).slice(0, 2000)}`;
       await s.stop({ check: false });
       throw error;
     }
