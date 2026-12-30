@@ -58,7 +58,7 @@ What a child writes through `bash` goes past this check, and so does a child who
 - **The output of `wait_for`.** A result holds up to 4,000 characters of the output. Where it leaves something out, it
   names a file with all of it. Only you can read that file, and it goes when the session ends. Where pi has kept the
   output itself, above 50 KB or 2,000 lines, the result names pi's file.
-- **Print mode.** `pi -p` stays until its children and waits are through.
+- **Print mode.** `pi -p` stays until its children and waits are through. A next request that another extension asks for goes out at once.
 
 ## Stops, faults and rate limits
 
