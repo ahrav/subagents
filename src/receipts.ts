@@ -398,6 +398,6 @@ export class Receipts {
     const rest = this.checks.filter((check) => !kept.has(check));
     const open = rest.filter((check) => old(check) || !passed(check)).length;
     if (rest.length) lines.push(`- and ${rest.length} more${open ? `, of which ${open} did not pass or are out of date` : ""}`);
-    return ["Checks that it ran, by its tool results. One that passed and is not out of date need not run again.", ...lines].join("\n");
+    return ["Checks that it ran, by its tool results:", ...lines].join("\n");
   }
 }

@@ -27,7 +27,7 @@ await run("the session hears once of a command that takes long, and the command 
   assert.match(s.notices()[1], /state="done"[^]*through/);
 });
 
-await run("a foreground call and a wait give way to that word, and the result comes later", SHORT, async (s) => {
+await run("a foreground call gives way to that word, and a wait behind it goes on to the result", SHORT, async (s) => {
   await s.prompt(agent(script(bash(HANGS), { text: "through" }), { name: "kid", run_in_background: false }), call("get_subagent_result", { agent_id: "kid", wait: true }), { text: "ok" });
   await until(() => s.results("Agent").length === 1, "the end of the foreground call", 10_000);
   const [first] = s.results("Agent").map((r) => r.text);

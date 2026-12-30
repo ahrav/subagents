@@ -248,6 +248,13 @@ export class Manager {
     this.pump();
   }
 
+  /** Takes over what `former` still holds for the session: results and words that nobody has read, and the folder with the files that they name. */
+  inherit(former: Manager): void {
+    this.inbox.inherit(former.inbox);
+    this.scratch = former.scratch;
+    former.scratch = undefined;
+  }
+
   unbind(): void {
     this.pi = undefined;
     this.ctx = undefined;

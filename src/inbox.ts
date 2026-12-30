@@ -54,6 +54,17 @@ export class Inbox {
     this.timer = undefined;
   }
 
+  /**
+   * Takes over the notices of `former`, the inbox of another version of this package, and whether they wait for the user. An urgent one tells of a child at
+   * work, which ends with that version.
+   */
+  inherit(former: Inbox): void {
+    // Another version can keep its notices in another form.
+    if (!(former.notices instanceof Map)) return;
+    for (const [id, notice] of former.notices) if (!notice.urgent) this.notices.set(id, notice);
+    this.held = former.held === true;
+  }
+
   get size(): number {
     return this.notices.size;
   }

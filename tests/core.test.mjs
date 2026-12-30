@@ -13,6 +13,8 @@ const RELOAD = `import * as fs from "node:fs"; export default (pi) => {
   pi.registerCommand("again", { description: "reload", handler: async (_a, ctx) => { await ctx.reload(); } });
   pi.on("session_start", (e) => { if (e.reason === "reload") fs.writeFileSync(process.env.SCRIPT_LOG + ".reloaded", ""); });
 };`;
+/** The version that a reload brings cannot take over what the one before it parked. */
+const OLDER = `export default (pi) => pi.on("session_shutdown", () => { const key = Symbol.for("subagents.parked"); const older = (value) => value && { ...value, version: 0 }; let slot = older(globalThis[key]); Object.defineProperty(globalThis, key, { configurable: true, get: () => slot, set: (value) => void (slot = older(value)) }); });`;
 const childText = (s) => s.requests(1).map((r) => r.last);
 
 test("a child starts from the pi that runs the session, also where another program runs that pi inside", (t) => {
@@ -271,7 +273,7 @@ await run("a message in line behind a reload still starts its pass, and what the
   assert.deepEqual(fs.readFileSync(`${s.log}.passes`, "utf8").trim().split("\n"), ["begun kid 1", "ended kid 1", "begun filler 1", "begun kid 2", "ended filler 1", "ended kid 2"]);
 });
 
-await run("a reload that brings another version of this package ends a child at work and tells the session", { extensions: { "again.ts": RELOAD, "older.ts": `export default (pi) => pi.on("session_shutdown", () => { const key = Symbol.for("subagents.parked"); const older = (value) => value && { ...value, version: 0 }; let slot = older(globalThis[key]); Object.defineProperty(globalThis, key, { configurable: true, get: () => slot, set: (value) => void (slot = older(value)) }); });` } }, async (s) => {
+await run("a reload that brings another version of this package ends a child at work and tells the session", { extensions: { "again.ts": RELOAD, "older.ts": OLDER } }, async (s) => {
   await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 1, "the child's first request");
   await s.settled(1);
@@ -283,6 +285,29 @@ await run("a reload that brings another version of this package ends a child at 
   assert.match(s.notices()[0], /name="kid" state="stopped"[^]*a reload brought another version of this package/);
   await until(() => !alive(pid), "the child's end", 10_000);
   await s.settled(2);
+});
+
+await run("what the session has not read yet arrives behind a reload that brings another version", { args: ["--no-session"], extensions: { "again.ts": RELOAD, "older.ts": OLDER } }, async (s) => {
+  const long = "word ".repeat(5000);
+  await s.prompt(agent(script(call("bash", { command: "until [ -e go ]; do sleep 0.1; done" }), { text: `kept ${long}` }), { name: "kid" }), call("wait_for", { command: "sleep 300", label: "build" }), { hang: true });
+  await until(() => s.requests(1).length === 1 && s.requests(0).length === 3, "the child's command and the hanging request");
+  await s.rpc({ type: "abort" });
+  s.broken = ["aborted"];
+  await s.settled(1);
+  fs.writeFileSync(path.join(s.cwd, "go"), "");
+  await until(() => s.records.findLast((r) => r.method === "setStatus" && r.statusKey === "subagents")?.statusText === "1 wait", "the word to the session that the child is through");
+  await s.rpc({ type: "prompt", message: "/again" });
+  await until(() => fs.existsSync(`${s.log}.reloaded`), "the reload");
+  s.fails(1, /^Command aborted/);
+  await sleep(1500);
+  assert.equal(s.notices().length, 0, "behind an abort they wait for the user, also across the reload");
+  await s.prompt(call("wait_for", { command: "echo new", label: "new" }), { text: "back" });
+  await until(() => s.notices().join("").includes("new"), "the end of the new wait");
+  const told = s.notices().join("\n");
+  assert.equal(told.match(/name="kid" state="done"[^]*?kept word/g)?.length, 1);
+  assert.match(told, /label="build"[^]*Stopped: the extensions were reloaded\. Start it again if it still matters: sleep 300/);
+  const [file] = told.match(/\/[^\s]*\.jsonl/) ?? [];
+  assert.ok(file && fs.existsSync(file), `the session file that the result names: ${file}`);
 });
 
 await run("a fork while a child is at work gives one end of its pass, and tells the fork", { extensions: { "count.ts": `import * as fs from "node:fs"; export default (pi) => { if (!process.env.PI_SUBAGENTS_DEPTH) for (const name of ["begun", "ended"]) pi.events.on("subagents:" + name, (e) => fs.appendFileSync(process.env.SCRIPT_LOG + ".passes", name + " " + e.pass + "\\n")); };` } }, async (s) => {

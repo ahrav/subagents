@@ -11,7 +11,7 @@ const receipt = (text) => {
   assert.equal(parts.length, 1, text);
   return parts[0].split("\n").slice(2, -2);
 };
-const HEAD = "Checks that it ran, by its tool results. One that passed and is not out of date need not run again.";
+const HEAD = "Checks that it ran, by its tool results:";
 const NONE = "No test, lint, type check or build shows in its tool results.";
 /** Prints as a test run does and ends as it is told. */
 const TESTS = { "test.sh": '#!/bin/sh\necho "ran 3 tests"\necho "$1 failed, $((3 - $1)) passed"\n[ "$1" = 0 ]\n', "lint.sh": "#!/bin/sh\nexit 0\n" };
