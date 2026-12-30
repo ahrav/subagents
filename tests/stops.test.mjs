@@ -140,6 +140,38 @@ await run("a message counts for a stop that arrives together with pi's word on i
   s.fails(1, /stopped this same brief/);
 });
 
+/** Holds a message back on its way until the child's first request is out, and that request until the message is on its way. */
+const LATE = `import * as fs from "node:fs"; import { Socket } from "node:net"; export default (pi) => {
+  const on = (file, then) => { const look = setInterval(() => { if (fs.existsSync(file) && fs.readFileSync(file, "utf8").includes('"depth":1')) { clearInterval(look); then(); } }, 20); };
+  const sent = process.env.SCRIPT_LOG + ".sent";
+  if (process.env.PI_SUBAGENTS_DEPTH) return pi.on("before_agent_start", () => { fs.writeFileSync("up", ""); return new Promise((resolve) => on(sent, () => resolve(undefined))); });
+  const { write } = Socket.prototype;
+  Socket.prototype.write = function (data, ...rest) {
+    if (!String(data).includes('"streamingBehavior":"steer"')) return write.call(this, data, ...rest);
+    fs.writeFileSync(sent, '"depth":1');
+    on(process.env.SCRIPT_LOG, () => write.call(this, data, ...rest));
+    return true;
+  };
+};`;
+
+await run("a child that reads its brief has not read the message behind it", { extensions: { "late.ts": LATE } }, async (s) => {
+  s.lost = ["early 1"];
+  const told = script({ error: "Provider stopped with: a_new_reason" });
+  await s.prompt(
+    agent(script({ ...call("bash", { command: "until [ -e go ]; do sleep 0.05; done" }), delayMs: 1500 }, { text: "answered" }), { name: "early" }),
+    call("bash", { command: "until [ -e up ]; do sleep 0.05; done" }),
+    call("steer_subagent", { agent_id: "early", message: told }),
+    call("bash", { command: "until grep -q '\"depth\":1' \"$SCRIPT_LOG\"; do sleep 0.05; done; sleep 2.5; touch go" }),
+    call("get_subagent_result", { agent_id: "early", wait: true }),
+    agent(told, { name: "again", ...now }),
+    { text: "ok" },
+  );
+  await s.settled(1, 60_000);
+  assert.match(s.results("get_subagent_result")[0].text, /turns="2"[^]*It failed: Provider stopped with: a_new_reason/);
+  assert.match(s.results("Agent")[1].text, /stopped this same brief in "early"/);
+  s.fails(1, /stopped this same brief/);
+});
+
 await run("a stopped message bars that message and not the brief that was answered before it", guarded, async (s) => {
   s.lost = ["kid 2", "kid 3", "at-work 1"];
   const brief = script({ text: "answered" });

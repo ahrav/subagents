@@ -188,6 +188,8 @@ export class Pass {
   private seenBytes = 0;
   private watchers = 0;
   private threw = { times: 0, first: "" };
+  /** Whether pi has taken the brief and the model has not read it so far. The next message that the model reads is then the brief, and none of the later ones. */
+  private briefWaits = false;
   /** The tool calls at work, by id. */
   private readonly commands = new Map<string, Command>();
 
@@ -225,7 +227,7 @@ export class Pass {
       const [why] = await Promise.all([this.refusal(), this.process.request({ type: "set_session_name", name: title })]);
       if (why) return this.fail(`its brief did not go out. ${why}`);
       if (this.outcome) return;
-      void this.submit({ type: "prompt", message: prompt }).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
+      void this.submit({ type: "prompt", message: prompt }, () => (this.briefWaits = true)).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
     } catch (error) {
       // Where the process has ended, its exit says more.
       if (this.process.running) this.fail(`it did not accept its brief: ${(error as Error).message}`);
@@ -382,6 +384,8 @@ export class Pass {
         if (role === "assistant") {
           this.settled = false;
           this.enter("model");
+        } else if (this.briefWaits) {
+          this.briefWaits = false;
         } else if (this.progress.phase !== "starting" && this.progress.unread > 0 && !this.outcome) {
           this.progress.unread -= 1;
         }
