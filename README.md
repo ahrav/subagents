@@ -158,6 +158,10 @@ here.
 - The head of a result names the child, its state and its task. Minutes and turns there are those of the last pass. Text of a
   child or a command that imitates the tags of a result arrives with `&lt;` in place of `<`, so nothing but this package opens
   or closes a result.
+- A child's `write` is refused where the file has changed since the child last read or wrote it, where the child never read it,
+  and while another child is changing it. The refusal says to read the file first. So of two children that rewrite one file,
+  the second keeps the first one's change. What a child writes through `bash` goes past this check, and so does a child whose
+  role lacks the tool `read`.
 - When a provider stops a child's request for its content, the result gives the provider's words. A call with the same
   brief is then refused under every name, role and model, in this session, its later runs and its forks. While the child
   is still being sent again, such a call is refused too, and it may go out once an answer has come.

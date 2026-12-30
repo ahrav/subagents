@@ -118,6 +118,17 @@ The design follows a review of how subagent tools were used across a large set o
     Facts in the head of a tag are escaped too, since a model wrote the name and the
     task. The task is that of the last call that named one, and minutes and turns are
     both those of the last pass.
+30. A child's `write` over a file goes through only while that file is as the child last
+    read or wrote it, also in an earlier pass. Identity, size and time of change tell
+    that, and the content is not read. A new file and an empty one that the child never
+    read are free. An `edit` reads the file afresh, so it is not checked, and what it
+    left unseen stays unseen. What `bash` writes goes past the check. A child without the
+    tool `read` is not checked, since a refusal would leave it no way on.
+31. From the look at a file to the end of a `write` or an `edit` a child holds a claim on
+    it, a small file in a folder that only the user can open. A `write` or `edit` of
+    another child on that file is refused meanwhile, and none waits, so two children
+    cannot block each other. The holder renews its claim. One whose process is gone counts
+    for ten seconds, and then one child alone takes it over.
 
 ## Plan
 

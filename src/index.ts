@@ -8,6 +8,7 @@ import { EFFORTS, type Effort } from "./models.ts";
 import { type Became, type Details, REPORT_KEY, depth } from "./protocol.ts";
 import { inert } from "./tags.ts";
 import { Waits } from "./waits.ts";
+import { guardWrites } from "./writes.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
 const PARKED_VERSION = 2;
@@ -46,6 +47,7 @@ function agentText(manager: Manager): string {
     "Start a subagent: a separate session that works on one brief and returns its last message. It sees the brief alone, so give every fact, path and limit it needs, and say what to report.",
     "The call returns at once and the result arrives by itself as a message; go on with other work, or end your turn. Several calls in one message run side by side.",
     "Set thinking by the task: max for review, verification, proofs, math and a narrow research question; xhigh for building, judging and broad research; high or lower for a quick lookup.",
+    "Give each file one owner. Work that would change the same files goes one after the other.",
     "For two or more separate lookups, start one scout each, which keeps what they read out of your context. Do a single quick lookup yourself.",
     "Name the SKILL.md path in the brief when it should follow a skill. To only wait for a command or a time, use wait_for.",
     "Roles:",
@@ -189,6 +191,9 @@ export default function subagents(pi: ExtensionAPI): void {
     if (slots[LOADED]) return;
     slots[LOADED] = true;
     installLadder(pi);
+    guardWrites(pi);
+    // A reload brings this file again.
+    pi.on("session_shutdown", () => void delete slots[LOADED]);
   }
   const parked = slots[PARKED];
   slots[PARKED] = undefined;
