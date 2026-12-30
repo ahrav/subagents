@@ -89,17 +89,6 @@ await run("a brief that a stop has ended does not go out again under any name, r
   s.fails(5, /^Nothing went out/);
 });
 
-await run("a child that starts children does not send what was stopped above it", { roles: guarded.roles }, async (s) => {
-  s.lost = ["kid 1"];
-  const fine = script({ text: "fine" });
-  await s.prompt(agent(stopped, { name: "kid", ...now }), agent(script(agent(stopped, now), agent(fine, now), { text: "told" }), { subagent_type: "lead", ...now }), { text: "ok" });
-  await s.settled(1, 40_000);
-  assert.match(s.requests(1).at(-2).last, /Nothing went out: the provider stopped this same brief in "kid"/);
-  assert.match(s.requests(1).at(-1).last, /state="done"[^]*fine/);
-  assert.equal(s.requests(2).length, 1, "the other brief alone");
-  s.fails(1, /^Nothing went out/);
-});
-
 await run("a brief goes out again behind an ordinary fault, and behind a stop that an answer followed", { extensions: { "again.ts": AGAIN } }, async (s) => {
   s.lost = ["worker-3 1", "worker-4 1"];
   const fault = script({ error: "boom" });

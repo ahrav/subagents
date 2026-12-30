@@ -189,21 +189,6 @@ export function shorten(text: string, chars: number, where: string): string {
 }
 
 /** Owns every child of one session, across `/reload`. `bind` gives it the live extension API; nothing else of it holds one. */
-/**
- * Puts the parent into the first line of a session file that an earlier version of this package began without it, since pi writes that line once. No process of
- * the child runs at this point. Where something wrote to the file meanwhile, it stays as it is until the next start.
- */
-function nameParent(file: string, parent: string): void {
-  const bytes = fs.readFileSync(file);
-  const end = bytes.indexOf("\n");
-  const head = JSON.parse(bytes.toString("utf8", 0, end)) as { type: string; parentSession?: string };
-  if (head.type !== "session" || head.parentSession !== undefined) return;
-  const next = `${file}.next`;
-  fs.writeFileSync(next, Buffer.concat([Buffer.from(JSON.stringify({ ...head, parentSession: parent })), bytes.subarray(end)]), { mode: fs.statSync(file).mode });
-  if (fs.statSync(file).size === bytes.length) fs.renameSync(next, file);
-  else fs.rmSync(next);
-}
-
 export class Manager {
   /** True once the user has opened the screen, which then needs no more pointing at. */
   screenSeen = false;
@@ -801,8 +786,6 @@ export class Manager {
     if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
     const parentFile = ctx.sessionManager.getSessionFile();
-    const file = this.file(child);
-    if (parentFile !== undefined && file) nameParent(file, parentFile);
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${parentFile}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }

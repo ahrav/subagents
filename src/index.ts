@@ -9,7 +9,7 @@ import { type Became, type Details, REPORT_KEY, depth } from "./protocol.ts";
 import { Waits } from "./waits.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
-const PARKED_VERSION = 3;
+const PARKED_VERSION = 2;
 const PARKED = Symbol.for("subagents.parked");
 const LOADED = Symbol.for("subagents.loaded");
 

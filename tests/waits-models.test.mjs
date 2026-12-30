@@ -81,25 +81,6 @@ await run("a child may start a child; its result and cost come up; a third level
   assert.equal(below(below(top)[0]).length, 1);
 });
 
-await run("a child whose file an earlier version began gets its parent there at its next start, and keeps its session", {}, async (s) => {
-  const now = { run_in_background: false };
-  await s.prompt(agent(script({ text: "one" }), { name: "kid", ...now }), { text: "ok" });
-  await s.settled(1);
-  const top = (await s.rpc({ type: "get_state" })).data.sessionFile;
-  const file = s.files().find((name) => name.endsWith(`_${s.id("kid")}.jsonl`));
-  const [first, ...rest] = fs.readFileSync(file, "utf8").split("\n");
-  const { parentSession, ...head } = JSON.parse(first);
-  assert.equal(parentSession, top);
-  fs.writeFileSync(file, [JSON.stringify(head), ...rest].join("\n"));
-  await s.prompt(agent(script({ text: "two" }), { resume: "kid", ...now }), { text: "ok" });
-  await s.settled(2);
-  const after = fs.readFileSync(file, "utf8");
-  assert.deepEqual(JSON.parse(after.split("\n", 1)[0]), { ...head, parentSession: top });
-  assert.ok(after.slice(after.indexOf("\n") + 1).startsWith(rest.join("\n")), "every line of the first pass stands");
-  assert.match(after, /"text":"two"/);
-  assert.equal(s.files().filter((name) => name.includes(s.id("kid"))).length, 1);
-});
-
 const fixed = "---\ndescription: fixed\nmodel: gpt-one\nthinking: low\ntools: bash\n---\nWork.";
 
 await run("Agent refuses what it cannot do, starts nothing, and names the way", {}, async (s) => {
