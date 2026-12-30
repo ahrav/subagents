@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, alive, call, run, script, sleep, until } from "./support/session.mjs";
+import { Session, agent, alive, call, entry, pi, run, script, sleep, until } from "./support/session.mjs";
 
 await run("a wait wakes the session once with the output", {}, async (s) => {
   await s.prompt(call("wait_for", { command: "sleep 1; echo built", label: "the build" }), { text: "waiting" });
@@ -96,6 +96,26 @@ await run("a child in another folder names its parent with a relative session di
   const head = JSON.parse(fs.readFileSync(path.join(s.dir, file), "utf8").split("\n", 1)[0]);
   assert.ok(typeof head.parentSession === "string" && path.isAbsolute(head.parentSession));
   assert.equal(fs.realpathSync(head.parentSession), top);
+});
+
+await run("a command of a child can start an independent session with the same id", {
+  roles: { bare: "---\ndescription: test role\ntools: bash\n---\n" },
+  extensions: { "child-id.ts": `import { writeFileSync } from "node:fs";
+    export default (pi) => pi.on("tool_call", (e, ctx) => {
+      if (e.toolName === "bash") writeFileSync("child-id", ctx.sessionManager.getSessionId());
+    });` },
+}, async (s) => {
+  const q = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+  const provider = path.join(s.agentDir, "extensions", "scripted.ts");
+  const command = `${q(process.execPath)} ${q(pi)} --no-extensions -e ${q(entry)} -e ${q(provider)} --model scripted/claude-one --session-id "$(<child-id)" -p ${q(script({ text: "helper done" }))}`;
+  await s.prompt(agent(script(call("bash", { command }), { text: "child done" }), { name: "kid", subagent_type: "bare", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^]*child done/);
+  const dir = path.dirname((await s.rpc({ type: "get_state" })).data.sessionFile);
+  const suffix = `_${s.id("kid")}.jsonl`;
+  const files = fs.readdirSync(dir).filter((name) => name.endsWith(suffix));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8").split("\n", 1)[0]).parentSession, undefined);
 });
 
 const fixed = "---\ndescription: fixed\nmodel: gpt-one\nthinking: low\ntools: bash\n---\nWork.";

@@ -226,6 +226,8 @@ export class Manager {
     // from this header with the first message.
     const header = ctx.sessionManager.getHeader();
     const [id, ...parent] = (process.env[PARENT_FILE_ENV] ?? "").split(" ");
+    // The word is for this session. A pi that a command of it starts can have the same id.
+    delete process.env[PARENT_FILE_ENV];
     if (header && header.id === id) header.parentSession ??= parent.join(" ");
     const { config, problems, blocked } = loadConfig(this.agentDir);
     this.config = config;
