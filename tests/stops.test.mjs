@@ -89,6 +89,17 @@ await run("a brief that a stop has ended does not go out again under any name, r
   s.fails(5, /^Nothing went out/);
 });
 
+await run("a child that starts children does not send what was stopped above it", { roles: guarded.roles }, async (s) => {
+  s.lost = ["kid 1"];
+  const fine = script({ text: "fine" });
+  await s.prompt(agent(stopped, { name: "kid", ...now }), agent(script(agent(stopped, now), agent(fine, now), { text: "told" }), { subagent_type: "lead", ...now }), { text: "ok" });
+  await s.settled(1, 40_000);
+  assert.match(s.requests(1).at(-2).last, /Nothing went out: the provider stopped this same brief in "kid"/);
+  assert.match(s.requests(1).at(-1).last, /state="done"[^]*fine/);
+  assert.equal(s.requests(2).length, 1, "the other brief alone");
+  s.fails(1, /^Nothing went out/);
+});
+
 await run("a brief goes out again behind an ordinary fault, and behind a stop that an answer followed", { extensions: { "again.ts": AGAIN } }, async (s) => {
   s.lost = ["worker-3 1", "worker-4 1"];
   const fault = script({ error: "boom" });
@@ -98,6 +109,35 @@ await run("a brief goes out again behind an ordinary fault, and behind a stop th
   const results = s.results("Agent").map((r) => r.text);
   for (const text of results.slice(0, 2)) assert.match(text, /state="done"[^]*answered/);
   for (const text of results.slice(2)) assert.match(text, /It failed: boom/);
+});
+
+/** Holds the session still behind each message to a child, so that pi's word on the message and what came of it arrive in one piece. */
+const STILL = `import { Socket } from "node:net"; export default () => {
+  if (process.env.PI_SUBAGENTS_DEPTH) return;
+  const { write } = Socket.prototype;
+  Socket.prototype.write = function (data, ...rest) {
+    const done = write.call(this, data, ...rest);
+    if (String(data).includes('"streamingBehavior":"steer"')) for (const end = Date.now() + 1500; Date.now() < end; );
+    return done;
+  };
+};`;
+
+await run("a message counts for a stop that arrives together with pi's word on it", { extensions: { "still.ts": STILL } }, async (s) => {
+  s.lost = ["at-work 1"];
+  const told = script({ error: "Provider stopped with: a_new_reason" });
+  await s.prompt(
+    agent(script(call("bash", { command: "until [ -e go ]; do sleep 0.05; done; sleep 0.3" }), { text: "answered" }), { name: "at-work" }),
+    call("bash", { command: "until grep -q '\"depth\":1' \"$SCRIPT_LOG\"; do sleep 0.05; done; sleep 0.5; touch go" }),
+    call("steer_subagent", { agent_id: "at-work", message: told }),
+    call("get_subagent_result", { agent_id: "at-work", wait: true }),
+    agent(told, { name: "newer", ...now }),
+    { text: "ok" },
+  );
+  await s.settled(1, 60_000);
+  assert.match(s.results("steer_subagent")[0].text, /reads the message at its next step/);
+  assert.match(s.results("get_subagent_result")[0].text, /It failed: Provider stopped with: a_new_reason/);
+  assert.match(s.results("Agent")[1].text, /stopped this same brief in "at-work"/);
+  s.fails(1, /stopped this same brief/);
 });
 
 await run("a stopped message bars that message and not the brief that was answered before it", guarded, async (s) => {

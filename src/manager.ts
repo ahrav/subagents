@@ -11,9 +11,10 @@ import { type Launch, type Outcome, Pass, type Place, type Spent, type State } f
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
-import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, ROLES_EVENT, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
+import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
+import { inert, tag } from "./tags.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
 
 const ENTRY = "subagents";
@@ -51,7 +52,14 @@ export interface Saved {
   freed?: string[];
   /** The model and level that gave the last answer, where they differ from the launch. */
   ran?: { model: string; effort: string };
+  /** Of all its passes. */
   spent: Spent;
+  /** Of its last pass alone. */
+  turns?: number;
+  /** What the tool results of its last pass say of the checks that it ran, where there is something to say. */
+  receipt?: string;
+  /** The bytes of the child's session file that are of that pass, since all passes and all forks of this session share the file. The second is missing while the pass goes on. */
+  part?: [from: number, to?: number];
   /** The id of the child that works on the same brief on another model family. */
   twin?: string;
 }
@@ -96,8 +104,8 @@ export interface Launched {
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, twin } = c;
-  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(twin === undefined ? {} : { twin }) };
+  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, turns, receipt, part, twin } = c;
+  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(turns === undefined ? {} : { turns }), ...(receipt === undefined ? {} : { receipt }), ...(part === undefined ? {} : { part }), ...(twin === undefined ? {} : { twin }) };
 };
 
 /**
@@ -124,7 +132,7 @@ class StoppedBrief extends Error {
   readonly stop: string;
   constructor(name: string, stop: string, atWork: boolean) {
     const next = atWork ? `"${name}" is still at work on it. Wait for its result.` : "A stopped request does not go out again under another name, role or model. Report the stop.";
-    super(`Nothing went out: the provider stopped this same brief in "${name}" (${stop}). ${next}`);
+    super(`Nothing went out: the provider stopped this same brief in "${name}" (${inert(stop)}). ${next}`);
     this.stop = stop;
   }
 }
@@ -160,6 +168,8 @@ function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord
 const actual = (child: Child, pass: Pass): { model: string; effort: string } => ({ model: pass.progress.model ?? child.model, effort: pass.progress.effort ?? child.effort });
 
 const active = (c: Saved): boolean => c.state === "queued" || c.state === "running";
+
+const receiptOf = (child: Child): string => (child.receipt === undefined ? "" : tag("receipt", {}, child.receipt));
 
 /** What a child runs on now, or gave its last answer on. */
 const ranOn = (child: Child): { model: string; effort: string } => (child.pass ? actual(child, child.pass) : (child.ran ?? child));
@@ -201,6 +211,7 @@ export class Manager {
   onChange: () => void = () => {};
   private readonly listeners = new Set<() => void>();
   onUsage: (usage: Usage) => void = () => {};
+  onReceipt: (report: Report) => void = () => {};
   private readonly children = new Map<string, Child>();
   private readonly byName = new Map<string, string>();
   private readonly agentDir: string;
@@ -208,7 +219,6 @@ export class Manager {
   /** What a child that ended during a reload still has to write to the session. */
   private owed: Array<(pi: ExtensionAPI) => void> = [];
   private ctx: ExtensionContext | undefined;
-  /** Where children keep their sessions while the main session keeps none. */
   private scratch: string | undefined;
 
   constructor(agentDir: string) {
@@ -222,6 +232,13 @@ export class Manager {
   bind(pi: ExtensionAPI, ctx: ExtensionContext): void {
     this.pi = pi;
     this.ctx = ctx;
+    // Programs that look through session files tell a child's from the user's by the parent that its first line names. pi has no flag for it, and writes that line
+    // from this header with the first message.
+    const header = ctx.sessionManager.getHeader();
+    const [id, ...parent] = (process.env[PARENT_FILE_ENV] ?? "").split(" ");
+    // The word is for this session. A pi that a command of it starts can have the same id.
+    delete process.env[PARENT_FILE_ENV];
+    if (header && header.id === id) header.parentSession ??= parent.join(" ");
     const { config, problems, blocked } = loadConfig(this.agentDir);
     this.config = config;
     this.blocked = blocked;
@@ -236,6 +253,7 @@ export class Manager {
     this.ctx = undefined;
     this.onChange = () => {};
     this.onUsage = () => {};
+    this.onReceipt = () => {};
     this.inbox.unbind();
   }
 
@@ -266,6 +284,11 @@ export class Manager {
     }
   }
 
+  /** A folder that only the user can read and that goes when the session ends. It holds whole outputs of commands, and the sessions of children while the main session keeps none. */
+  folder(): string {
+    return (this.scratch ??= fs.mkdtempSync(path.join(os.tmpdir(), "subagents-")));
+  }
+
   roles(): Roles {
     const { ctx } = this;
     const dirs: string[] = [];
@@ -282,10 +305,10 @@ export class Manager {
   }
 
   find(nameOrId: string): Child {
-    const child = this.children.get(this.byName.get(nameOrId) ?? nameOrId);
+    const child = this.children.get(this.byName.get(inert(nameOrId)) ?? nameOrId);
     if (child) return child;
     const names = this.list().map((c) => c.name);
-    throw new Error(`No subagent is called "${nameOrId}". ${names.length ? `There are: ${names.slice(-20).join(", ")}.` : "None has been started."}`);
+    throw new Error(`No subagent is called "${inert(nameOrId)}". ${names.length ? `There are: ${names.slice(-20).join(", ")}.` : "None has been started."}`);
   }
 
   /** What a record says of a provider's stop. A process that was killed wrote no end of its children, so the session file of such a child tells it. A file that does not read counts as a stop. */
@@ -309,7 +332,7 @@ export class Manager {
   /**
    * Throws where a provider stopped `brief` and no answer has followed: a stopped request does not go out again under another name, role or model. A
    * child that is still being sent again behind its stop counts too.
-   * The records of the whole session count, those of other branches too, and so do those of each session that it was forked from. A stop in one of them stands
+   * The records of the whole session count, those of other branches too, and so do those of each session that it was forked from or started by. A stop in one of them stands
    * until a record of the same child says that an answer followed that very stop: another branch or a fork can have gone on from a point ahead of it.
    */
   private refuseStopped(brief: string): void {
@@ -353,7 +376,7 @@ export class Manager {
   private refuseBehindStop(child: Child): void {
     if (!GIVEN?.alone && this.config.extensions === "all") return;
     const stop = child.pass ? child.pass.stopped : (child.stop ?? this.stopIn(child));
-    if (stop !== undefined) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${stop}), and a message would send it again. Report the stop.`);
+    if (stop !== undefined) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${inert(stop)}), and a message would send it again. Report the stop.`);
   }
 
   launch(request: LaunchRequest): Launched {
@@ -371,7 +394,8 @@ export class Manager {
       const { model: _named, ...rest } = request;
       choices.push(this.choose(rest, role, ctx, new Set([...avoid, familyOf(first.model)]), true));
     }
-    const base = request.name?.trim() || this.freeName(role.name);
+    // The name stands in results and in other text for the model.
+    const base = inert(request.name?.trim() ?? "") || this.freeName(role.name);
     const names = request.pair ? choices.map((c) => `${base}-${familyOf(c.model)}`) : [base];
     for (const name of names) {
       // A name and an id reach a child in the same way.
@@ -383,7 +407,7 @@ export class Manager {
     const { missing } = planTools(role, pi);
     if (missing.length) notes.push(`This session lacks ${missing.join(", ")}, so it runs without.`);
     if (role.lists) notes.push(`The role's list of extensions has no effect here. What a subagent loads stands under extensions in subagents.json.`);
-    const dir = ctx.sessionManager.getSessionFile() ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : (this.scratch ??= fs.mkdtempSync(path.join(os.tmpdir(), "subagents-")));
+    const dir = ctx.sessionManager.getSessionFile() ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : this.folder();
     const taken = (id: string): boolean => this.children.has(id) || this.byName.has(id) || names.includes(id);
     const children = choices.map(({ model, effort, named }, i): Child => {
       return {
@@ -433,8 +457,8 @@ export class Manager {
     ];
     if (other.length) throw new Error(`Nothing was sent. ${child.name} goes on ${other.join(" and ")}, as it was started. Start a new subagent for anything else.`);
     const kept = Object.entries({ role: [asked.role, child.role], level: [asked.thinking ?? effort, child.effort], name: [asked.name?.trim(), child.name] }).filter(([, [wish, has]]) => wish && wish !== has);
-    child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${against.text ?? this.lastText(against)}` : message);
-    this.enqueue([child], asked.call);
+    child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${[inert(against.text ?? this.lastText(against)), receiptOf(against)].filter(Boolean).join("\n")}` : message);
+    this.enqueue([child], asked.call, asked.label);
     return kept.length ? [`${child.name} keeps what it was started with: ${kept.map(([what, [, has]]) => `${what} ${has}`).join(", ")}.`] : [];
   }
 
@@ -456,13 +480,15 @@ export class Manager {
     }
     if (child.pass) {
       this.refuseBehindStop(child);
-      const became = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
+      const onRead = (): void => {
+        if (child.pass?.stopped === undefined) child.said = [...(child.said ?? []), digest(message)];
+      };
+      const became = now ? await child.pass.interrupt(message, onRead) : await child.pass.steer(message, onRead);
       if (became === "taken") return { became, words: `An extension of ${child.name}'s session took the message for itself, so its model does not get it.` };
-      if (became === "read" && child.pass?.stopped === undefined) {
-        child.said = [...(child.said ?? []), digest(message)];
+      if (became === "read") {
         this.save(child);
+        return { became, words: now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.` };
       }
-      if (became === "read") return { became, words: now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.` };
       await child.ended;
       // Another message can have started the next pass by now.
       return this.send(child, message, now, call);
@@ -485,30 +511,58 @@ export class Manager {
     child.watchers -= 1;
   }
 
-  /** Waits for the current pass and takes its result, so no notice follows. An abort ends the wait and leaves the child running. */
-  async wait(child: Child, signal: AbortSignal | undefined): Promise<void> {
-    if (!active(child)) return;
+  /**
+   * Waits for the current pass and takes its result, so no notice follows. The wait ends early with an urgent notice, about any child, and the result then
+   * comes as a notice. True where it did. `together` are the children that the call waits for. An abort ends the wait too and leaves the child running.
+   */
+  async wait(child: Child, signal: AbortSignal | undefined, together: Child[] = [child]): Promise<boolean> {
+    if (!active(child)) return false;
     child.watchers += 1;
+    const done: Array<() => void> = [];
     try {
-      await new Promise<void>((resolve, reject) => {
+      return await new Promise<boolean>((resolve, reject) => {
         const stop = (): void => reject(new Error(`The wait was cut short. ${child.name} is still at work.`));
         if (signal?.aborted) return stop();
         signal?.addEventListener("abort", stop, { once: true });
-        void child.ended?.then(() => {
-          signal?.removeEventListener("abort", stop);
-          resolve();
-        });
+        done.push(() => signal?.removeEventListener("abort", stop), this.inbox.whenUrgent(together.map(({ id }) => id), () => resolve(true)));
+        void child.ended?.then(() => resolve(false));
       });
     } finally {
+      for (const undo of done) undo();
       child.watchers -= 1;
     }
   }
 
   /** Describes a child with its answer in at most about `chars` characters, and withdraws its pending notice. */
-  read(child: Child, chars = RESULT_CHARS): string {
+  read(child: Child, { chars = RESULT_CHARS, news = false, nested = false } = {}): string {
     if (!active(child)) child.told = true;
     this.inbox.withdraw(child.id);
-    return this.render(child, chars);
+    const text = this.render(child, chars, news);
+    // What a script reads does not reach the model, so the word on a long command still comes by itself.
+    if (!nested) {
+      this.inbox.tell(`${child.id} command`);
+      this.heard(child);
+    }
+    return text;
+  }
+
+  /** Puts a word on a child's long command into the inbox while the session has not had it, and takes it out where the command has ended. */
+  private heed(child: Child): void {
+    const id = `${child.id} command`;
+    const long = child.pass?.long ?? [];
+    const render = (chars: number): string => {
+      const text = this.render(child, chars, true);
+      this.heard(child);
+      return text;
+    };
+    if (long.some((command) => command.long === "untold")) this.inbox.add({ id, urgent: true, about: () => refTo(child), render });
+    else if (long.length) this.inbox.withdraw(id);
+    else this.inbox.settle(id);
+  }
+
+  /** The session has heard of each command that takes long. */
+  private heard(child: Child): void {
+    for (const command of child.pass?.long ?? []) command.long = "told";
   }
 
   file(child: Saved): string | undefined {
@@ -529,14 +583,20 @@ export class Manager {
     if (this.scratch) fs.rmSync(this.scratch, { recursive: true, force: true });
   }
 
-  private render(child: Child, chars: number): string {
+  /** `news` leaves out the long commands that the session has heard of. */
+  private render(child: Child, chars: number, news = false): string {
     const minutes = ((child.endedAt ?? Date.now()) - child.startedAt) / 60_000;
     const ran = ranOn(child);
-    const facts = [`role="${child.role}"`, `model="${ran.model}"`, `effort="${ran.effort}"`, `minutes="${minutes.toFixed(1)}"`, `turns="${child.spent.turns}"`];
-    const lines = [`<subagent name="${child.name}" state="${child.state}" ${facts.join(" ")}>`];
+    // Minutes and turns are both of the last pass. A record of an earlier version has the turns of all.
+    const turns = child.pass?.spent.turns ?? child.turns ?? child.spent.turns;
+    const facts = { name: child.name, state: child.state, role: child.role, model: ran.model, effort: ran.effort, minutes: minutes.toFixed(1), turns: String(turns), task: child.label };
+    const lines: string[] = [];
     if (child.pass) {
       const { phase, doing, unread } = child.pass.progress;
       lines.push(`At work: ${phase}${doing ? `, ${doing}` : ""}.${unread ? ` ${unread} message(s) not read yet.` : ""}`);
+      const long = child.pass.long.filter((command) => !news || command.long === "untold");
+      for (const command of long) lines.push(`It has been in one command for ${((Date.now() - command.since) / 60_000).toFixed(1)} minutes: ${command.what}. The command goes on.`);
+      if (long.length) lines.push("You hear of a command once. Where it should have ended by now, call steer_subagent: mode now with a message cuts the step short, and mode stop ends the subagent.");
     }
     const file = this.file(child);
     if (ran.model !== child.model) lines.push(`It was started on ${child.model} and changed models on the way.`);
@@ -550,15 +610,19 @@ export class Manager {
     const text = active(child) ? "" : (child.text ?? this.lastText(child));
     if (text) lines.push(child.state === "done" ? "" : "Its last words:", shorten(text, chars, `whole answer at the end of ${file ?? "its session"}`));
     if (child.state !== "done" && file) lines.push(`Session: ${file}`);
-    lines.push("</subagent>");
-    return lines.filter((l, i) => l || i > 1).join("\n");
+    return tag("subagent", facts, lines.filter((l, i) => l || i > 0).join("\n"), active(child) ? "" : receiptOf(child));
   }
 
-  /** The last assistant text in the child's session file, for a child that ended before this process started. */
+  private sizeOf(child: Child): number {
+    const file = this.file(child);
+    return (file && fs.statSync(file, { throwIfNoEntry: false })?.size) || 0;
+  }
+
+  /** The last assistant text of the child's last pass in its session file, for a child that ended before this process started. */
   private lastText(child: Child): string {
     const file = this.file(child);
     if (!file) return "";
-    const lines = fs.readFileSync(file, "utf8").split("\n");
+    const lines = fs.readFileSync(file).subarray(...(child.part ?? [])).toString("utf8").split("\n");
     for (const line of lines.reverse()) {
       if (!line.includes('"role":"assistant"')) continue;
       try {
@@ -693,19 +757,21 @@ export class Manager {
     this.byName.set(child.name, child.id);
   }
 
-  /** Puts every child in line before any starts, because a start takes each child it finds in line. Other extensions hear of each ahead of that. */
-  private enqueue(children: Child[], call: string | undefined): void {
+  /** Puts every child in line before any starts, because a start takes each child it finds in line. Other extensions hear of each ahead of that. `label` is the task of the pass where a call names a new one. */
+  private enqueue(children: Child[], call: string | undefined, label?: string): void {
     const { pi } = this.live();
     for (const child of children) {
       // A result that the session has not had yet stays on its way, as it is now. That of a twin can still wait for the other's.
       const was = { ...child };
       const waits = was.twin !== undefined && was.passes === 1 && !was.told && was.text !== undefined;
       if (this.inbox.withdraw(child.id) || waits) this.inbox.add({ id: `${child.id} ${was.passes}`, about: () => refTo(was), render: (chars) => this.render(was, chars) });
+      if (label) child.label = label;
       child.state = "queued";
       child.ended = new Promise((resolve) => (child.resolveEnded = resolve));
       delete child.error;
       delete child.endedAt;
       delete child.told;
+      delete child.receipt;
     }
     for (const child of children) {
       const { id, name, role, label, model, effort, cwd, dir } = child;
@@ -733,6 +799,7 @@ export class Manager {
     child.startedAt = Date.now();
     delete child.text;
     delete child.freed;
+    child.part = [this.sizeOf(child)];
     child.behind = child.stop === undefined ? undefined : [...(child.brief ?? []), ...(child.said ?? [])];
     try {
       // Several messages go out as one text, so that counts beside each of them.
@@ -745,7 +812,7 @@ export class Manager {
       if (child.stop === undefined || !child.brief) [child.brief, child.said] = child.passes === 1 ? [texts.map(digest), []] : [[], texts.map(digest)];
       this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });
-      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), () => void (child.said = []));
+      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), () => void (child.said = []), () => this.heed(child));
     } catch (error) {
       if (error instanceof StoppedBrief) child.stop = error.stop;
       queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
@@ -780,8 +847,10 @@ export class Manager {
     // This session's word on trust, a yes or a no, is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
     if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
-    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
-    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
+    const parentFile = ctx.sessionManager.getSessionFile();
+    // The path can be relative to this process, and the child can work in another folder.
+    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), passOn: (report) => this.onReceipt(report), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 
   private roleFile(child: Child): string {
@@ -792,9 +861,11 @@ export class Manager {
     const { pass } = child;
     fs.rmSync(this.roleFile(child), { force: true });
     delete child.pass;
+    this.heed(child);
     child.state = outcome.state;
     child.text = outcome.text;
     child.endedAt = at;
+    child.turns = pass?.spent.turns ?? 0;
     const ran = pass ? actual(child, pass) : child;
     if (pass) {
       if (outcome.stop !== undefined) child.stop = outcome.stop;
@@ -804,6 +875,9 @@ export class Manager {
       }
       child.ran = ran;
       child.faults = [pass.faults, outcome.note].filter(Boolean).join("\n");
+      const receipt = pass.receipts.text(child.cwd, outcome.text);
+      if (receipt !== undefined) child.receipt = receipt;
+      child.part = [child.part?.[0] ?? 0, this.sizeOf(child)];
       child.spent.turns += pass.spent.turns;
       addUsage(child.spent.usage, pass.spent.usage);
       const { model } = ran;

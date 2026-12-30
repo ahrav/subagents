@@ -10,6 +10,8 @@ export interface Config {
   extensions: "all" | string[];
   /** A child whose model sends no byte for this long is stopped. Tool runs and announced retry delays do not count. */
   stallMinutes: number;
+  /** The session hears once of a child's command that takes longer than this. The command goes on. */
+  commandMinutes: number;
   /** Models tried in this order for a role that names none, and for a second family. */
   models: string[];
   /** Key that opens the screen from the prompt. An empty text binds none. */
@@ -23,6 +25,7 @@ export const DEFAULTS: Config = {
   maxDepth: 2,
   extensions: "all",
   stallMinutes: 20,
+  commandMinutes: 30,
   models: [],
   key: "alt+w",
   roles: {},
@@ -30,13 +33,15 @@ export const DEFAULTS: Config = {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === "string");
+const isTime = (value: unknown): value is number => typeof value === "number" && value > 0;
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
 
 const CHECKS: { [K in keyof Config]: [(value: unknown) => value is Config[K], string] } = {
   maxConcurrent: [isCount, "a whole number from 1"],
   maxDepth: [isCount, "a whole number from 1"],
   extensions: [(v): v is "all" | string[] => v === "all" || isStrings(v), '"all" or a list of paths'],
-  stallMinutes: [(v): v is number => typeof v === "number" && v > 0, "a positive number"],
+  stallMinutes: [isTime, "a positive number"],
+  commandMinutes: [isTime, "a positive number"],
   models: [isStrings, "a list of model names"],
   key: [(v): v is string => typeof v === "string", "a key such as alt+w, or an empty text"],
   roles: [
