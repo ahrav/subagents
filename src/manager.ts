@@ -497,30 +497,58 @@ export class Manager {
     child.watchers -= 1;
   }
 
-  /** Waits for the current pass and takes its result, so no notice follows. An abort ends the wait and leaves the child running. */
-  async wait(child: Child, signal: AbortSignal | undefined): Promise<void> {
-    if (!active(child)) return;
+  /**
+   * Waits for the current pass and takes its result, so no notice follows. The wait ends early with an urgent notice, about any child, and the result then
+   * comes as a notice. True where it did. `together` are the children that the call waits for. An abort ends the wait too and leaves the child running.
+   */
+  async wait(child: Child, signal: AbortSignal | undefined, together: Child[] = [child]): Promise<boolean> {
+    if (!active(child)) return false;
     child.watchers += 1;
+    const done: Array<() => void> = [];
     try {
-      await new Promise<void>((resolve, reject) => {
+      return await new Promise<boolean>((resolve, reject) => {
         const stop = (): void => reject(new Error(`The wait was cut short. ${child.name} is still at work.`));
         if (signal?.aborted) return stop();
         signal?.addEventListener("abort", stop, { once: true });
-        void child.ended?.then(() => {
-          signal?.removeEventListener("abort", stop);
-          resolve();
-        });
+        done.push(() => signal?.removeEventListener("abort", stop), this.inbox.whenUrgent(together.map(({ id }) => id), () => resolve(true)));
+        void child.ended?.then(() => resolve(false));
       });
     } finally {
+      for (const undo of done) undo();
       child.watchers -= 1;
     }
   }
 
   /** Describes a child with its answer in at most about `chars` characters, and withdraws its pending notice. */
-  read(child: Child, chars = RESULT_CHARS): string {
+  read(child: Child, { chars = RESULT_CHARS, news = false, nested = false } = {}): string {
     if (!active(child)) child.told = true;
     this.inbox.withdraw(child.id);
-    return this.render(child, chars);
+    const text = this.render(child, chars, news);
+    // What a script reads does not reach the model, so the word on a long command still comes by itself.
+    if (!nested) {
+      this.inbox.tell(`${child.id} command`);
+      this.heard(child);
+    }
+    return text;
+  }
+
+  /** Puts a word on a child's long command into the inbox while the session has not had it, and takes it out where the command has ended. */
+  private heed(child: Child): void {
+    const id = `${child.id} command`;
+    const long = child.pass?.long ?? [];
+    const render = (chars: number): string => {
+      const text = this.render(child, chars, true);
+      this.heard(child);
+      return text;
+    };
+    if (long.some((command) => command.long === "untold")) this.inbox.add({ id, urgent: true, about: () => refTo(child), render });
+    else if (long.length) this.inbox.withdraw(id);
+    else this.inbox.settle(id);
+  }
+
+  /** The session has heard of each command that takes long. */
+  private heard(child: Child): void {
+    for (const command of child.pass?.long ?? []) command.long = "told";
   }
 
   file(child: Saved): string | undefined {
@@ -541,7 +569,8 @@ export class Manager {
     if (this.scratch) fs.rmSync(this.scratch, { recursive: true, force: true });
   }
 
-  private render(child: Child, chars: number): string {
+  /** `news` leaves out the long commands that the session has heard of. */
+  private render(child: Child, chars: number, news = false): string {
     const minutes = ((child.endedAt ?? Date.now()) - child.startedAt) / 60_000;
     const ran = ranOn(child);
     // Minutes and turns are both of the last pass. A record of an earlier version has the turns of all.
@@ -551,6 +580,9 @@ export class Manager {
     if (child.pass) {
       const { phase, doing, unread } = child.pass.progress;
       lines.push(`At work: ${phase}${doing ? `, ${doing}` : ""}.${unread ? ` ${unread} message(s) not read yet.` : ""}`);
+      const long = child.pass.long.filter((command) => !news || command.long === "untold");
+      for (const command of long) lines.push(`It has been in one command for ${((Date.now() - command.since) / 60_000).toFixed(1)} minutes: ${command.what}. The command goes on.`);
+      if (long.length) lines.push("You hear of a command once. Where it should have ended by now, call steer_subagent: mode now with a message cuts the step short, and mode stop ends the subagent.");
     }
     const file = this.file(child);
     if (ran.model !== child.model) lines.push(`It was started on ${child.model} and changed models on the way.`);
@@ -759,7 +791,7 @@ export class Manager {
       if (child.stop === undefined || !child.brief) [child.brief, child.said] = child.passes === 1 ? [texts.map(digest), []] : [[], texts.map(digest)];
       this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });
-      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), () => void (child.said = []));
+      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), () => void (child.said = []), () => this.heed(child));
     } catch (error) {
       if (error instanceof StoppedBrief) child.stop = error.stop;
       queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
@@ -797,7 +829,7 @@ export class Manager {
     const parentFile = ctx.sessionManager.getSessionFile();
     // The path can be relative to this process, and the child can work in another folder.
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
-    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
+    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 
   private roleFile(child: Child): string {
@@ -808,6 +840,7 @@ export class Manager {
     const { pass } = child;
     fs.rmSync(this.roleFile(child), { force: true });
     delete child.pass;
+    this.heed(child);
     child.state = outcome.state;
     child.text = outcome.text;
     child.endedAt = at;

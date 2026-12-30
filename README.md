@@ -179,6 +179,9 @@ here.
 - A result arrives at the end of the current tool step, before the session settles, or at once when it is idle. Results
   that are ready together arrive together. After Escape they wait for your next message. A result that is on its way still
   arrives when a message starts the child's next pass.
+- When a child has been in one command for 30 minutes, your session hears of it once, and the command goes on. A foreground call
+  and a `get_subagent_result` with `wait` end early for that, and the results come later as messages. The session can then
+  send the child a message with `mode: now`, or stop it.
 - A child keeps what `--no-extensions`, `--no-context-files`, `--no-skills`, `--no-mcp` and `--exclude-tools` took from
   your session. `--tools` names what your session calls itself; a child has the tools of its role.
 - In a program that runs pi inside, no child starts until `extensions` in the settings lists what it may load, since pi
@@ -202,6 +205,7 @@ here.
 | `maxDepth` | 2 | Levels of children below the main session |
 | `extensions` | `"all"` | What a child loads: the extensions that your session loads, also those of its command line, or a list of paths. A list makes children lighter. Extensions that a role's tools come from are added, also one that takes the place of a tool of pi |
 | `stallMinutes` | 20 | A child whose model sends nothing for this long is stopped |
+| `commandMinutes` | 30 | Your session hears once of a child's command that takes longer than this. The command goes on |
 | `key` | `"alt+w"` | Opens the screen. An empty text binds no key |
 | `models` | `[]` | Models to try after the role's own |
 | `roles` | `{}` | `{ "worker": { "model": "...", "thinking": "..." } }` |

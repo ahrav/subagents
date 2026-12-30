@@ -7,11 +7,12 @@ import { Strip, describe, drawn, registerView } from "./view.ts";
 import { EFFORTS, type Effort } from "./models.ts";
 import { type Became, type Details, REPORT_KEY, depth } from "./protocol.ts";
 import { inert } from "./tags.ts";
+import { isNested } from "./pass.ts";
 import { Waits } from "./waits.ts";
 import { guardWrites } from "./writes.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
-const PARKED_VERSION = 2;
+const PARKED_VERSION = 3;
 const PARKED = Symbol.for("subagents.parked");
 const LOADED = Symbol.for("subagents.loaded");
 
@@ -55,8 +56,17 @@ function agentText(manager: Manager): string {
   ].join("\n");
 }
 
-/** `attend` waits for children to end and lets the strip name them meanwhile. */
-function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (children: Child[], signal: AbortSignal | undefined) => Promise<void>): void {
+/** What a call that waited for `children` tells of them. Where it ended early, one that is through waits for its twin, so that their answers arrive together. */
+function told(manager: Manager, call: string, children: Child[], early: boolean): string[] {
+  const read = (child: Child): string => manager.read(child, { news: early, nested: isNested(call) });
+  const atWork = children.filter((c) => c.state === "running" || c.state === "queued");
+  if (!early || atWork.length === 0) return children.map(read);
+  const [is, results] = [atWork.length === 1 ? "is" : "are", children.length === 1 ? "The result" : "The results of both"];
+  return [...atWork.map(read), `The wait ended early, since one command of a subagent takes long. ${atWork.map((c) => c.name).join(" and ")} ${is} still at work. ${results} will arrive as a message.`];
+}
+
+/** `attend` waits for children to end and lets the strip name them meanwhile. True where it ended early. */
+function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (children: Child[], signal: AbortSignal | undefined) => Promise<boolean>): void {
   pi.registerTool({
     name: "Agent",
     ...drawn("Agent"),
@@ -99,8 +109,8 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
         ({ children, notes } = manager.launch({ role: "worker", ...asked, prompt: params.prompt, label: params.description, ...(params.against === undefined ? {} : { against: params.against }) }));
       }
       if (params.run_in_background === false) {
-        await attend(children, signal);
-        return about([...notes, ...children.map((child) => manager.read(child))].join("\n"), children);
+        const early = await attend(children, signal);
+        return about([...notes, ...told(manager, call, children, early)].join("\n"), children);
       }
       const started = children.map((child) => `${child.name} ${child.state === "queued" ? "is in line behind other subagents" : "has started"} (${child.role}, ${child.model}, ${child.effort}).`);
       return about([...started, "The result will arrive as a message.", ...notes].join("\n"), children);
@@ -138,14 +148,14 @@ function registerAgentTools(pi: ExtensionAPI, manager: Manager, attend: (childre
       agent_id: Type.Optional(Type.String({ description: "Name of the subagent" })),
       wait: Type.Optional(Type.Boolean({ description: "Wait until it ends" })),
     }),
-    async execute(_id, params, signal) {
+    async execute(call, params, signal) {
       if (params.agent_id === undefined) {
         const last = manager.list().slice(-40);
         return about(inert(last.map(describe).join("\n")) || "No subagent has been started.", last);
       }
       const child = manager.find(params.agent_id);
-      if (params.wait) await attend([child], signal);
-      return about(manager.read(child), [child]);
+      const early = params.wait === true && (await attend([child], signal));
+      return about(told(manager, call, [child], early).join("\n"), [child]);
     },
   });
 }
@@ -228,11 +238,11 @@ export default function subagents(pi: ExtensionAPI): void {
   waits = new Waits(manager.inbox, show);
 
   const awaited: Child[] = [];
-  const attend = async (children: Child[], signal: AbortSignal | undefined): Promise<void> => {
+  const attend = async (children: Child[], signal: AbortSignal | undefined): Promise<boolean> => {
     awaited.push(...children);
     show();
     try {
-      await Promise.all(children.map((child) => manager.wait(child, signal)));
+      return (await Promise.all(children.map((child) => manager.wait(child, signal, children)))).includes(true);
     } finally {
       for (const child of children) awaited.splice(awaited.indexOf(child), 1);
       show();
@@ -291,6 +301,7 @@ export default function subagents(pi: ExtensionAPI): void {
     show();
   });
   pi.on("turn_end", (event) => {
+    inbox.stepEnded();
     report();
     if ((event.message as { stopReason?: string }).stopReason !== "toolUse") return undefined;
     const message = inbox.take();

@@ -9,6 +9,8 @@ export interface Notice {
   render(chars: number): string;
   /** The child whose result it is. A wait has none. */
   about?(): ChildRef;
+  /** True where a call of the session that waits for children has to give way, since nothing here reaches the session before its step ends. */
+  urgent?: boolean;
 }
 
 const BATCH_MS = 100;
@@ -27,6 +29,10 @@ export function shareOf(count: number, usage: { tokens: number | null; contextWi
  */
 export class Inbox {
   private readonly notices = new Map<string, Notice>();
+  /** Urgent notices that a result of this step tells. The session reads that result when the step ends, so until then they press as before. */
+  private readonly told = new Map<string, Notice>();
+  /** What each call that waits for children does when an urgent notice comes, with the ids of those children. */
+  private readonly waiting = new Map<() => void, string[]>();
   private timer: NodeJS.Timeout | undefined;
   private running = false;
   private held = false;
@@ -58,12 +64,52 @@ export class Inbox {
 
   add(notice: Notice): void {
     this.notices.set(notice.id, notice);
+    if (notice.urgent) this.press();
     this.schedule();
   }
 
   /** True where the notice was still here. */
   withdraw(id: string): boolean {
     return this.notices.delete(id);
+  }
+
+  /** What an urgent notice told of is over, so no call has to give way for it. */
+  settle(id: string): void {
+    this.told.delete(id);
+    this.notices.delete(id);
+  }
+
+  /** Takes out a notice whose words stand in the result of a call. */
+  tell(id: string): void {
+    const notice = this.notices.get(id);
+    if (notice) this.told.set(id, notice);
+    this.notices.delete(id);
+  }
+
+  stepEnded(): void {
+    this.told.clear();
+  }
+
+  /**
+   * Calls `giveWay` once a call that waits for `children` has to end for an urgent notice, until the returned function is called. Where the notice came
+   * earlier, that takes a second, so a script that waits again and again does not spin.
+   */
+  whenUrgent(children: string[], giveWay: () => void): () => void {
+    this.waiting.set(giveWay, children);
+    const timer = this.presses(children) ? setTimeout(() => this.presses(children) && giveWay(), 1000) : undefined;
+    return () => {
+      clearTimeout(timer);
+      this.waiting.delete(giveWay);
+    };
+  }
+
+  private press(): void {
+    for (const [giveWay, children] of this.waiting) if (this.presses(children)) giveWay();
+  }
+
+  /** The end of a step brings an urgent notice to the session. While notices are held it brings none, so then only a call on the same child gives way: it reads of it itself. */
+  private presses(children: string[]): boolean {
+    return [...this.notices.values(), ...this.told.values()].some((notice) => notice.urgent && (!this.held || children.includes(notice.about?.().id ?? "")));
   }
 
   /** Keeps notices until the user's next message. */
@@ -83,6 +129,7 @@ export class Inbox {
 
   userSpoke(): void {
     this.held = false;
+    this.press();
   }
 
   /** Removes and returns everything held, as one message. */

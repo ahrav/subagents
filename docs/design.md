@@ -129,6 +129,14 @@ The design follows a review of how subagent tools were used across a large set o
     another child on that file is refused meanwhile, and none waits, so two children
     cannot block each other. The holder renews its claim. One whose process is gone counts
     for ten seconds, and then one child alone takes it over.
+32. The session hears once of each tool call of a child that takes longer than
+    `commandMinutes`, and the call goes on. That covers the commands of a child's
+    `wait_for` and those that a script of it runs. A script counts from its start. A
+    child's call does not count while it waits for the child's own children, since the
+    child hears what those do. The word is withdrawn when the call ends ahead of it.
+    Nothing reaches a session in the middle of a step, so each foreground call and each
+    wait of the session ends early for the word, and the results that it waited for
+    arrive as messages. A wait that begins later in the same step ends after a second.
 
 ## Plan
 
