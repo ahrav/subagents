@@ -1,6 +1,7 @@
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
-import { REPORT_KEY, addUsage, noUsage, parseReport } from "./protocol.ts";
+import { REPORT_KEY, type Report, addUsage, noUsage, parseReport } from "./protocol.ts";
+import { Receipts } from "./receipts.ts";
 import { type Ended, standingStop } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { AGENT_TOOLS } from "./tools.ts";
@@ -20,6 +21,8 @@ export interface Launch {
   title: string;
   /** Says why nothing may go to the model that the child runs on, by what the session allows now. */
   refuses(there: Place | undefined): Promise<string | undefined>;
+  /** Takes each word on a check or a change, for the parent of this session. */
+  passOn(report: Report): void;
 }
 
 /** Where a child's requests go. An extension can put a model of one name at another address, and it can change the model on the way. */
@@ -159,12 +162,15 @@ export function activity(progress: Pick<Progress, "phase" | "doing"> | undefined
 export class Pass {
   readonly spent: Spent = { turns: 0, usage: noUsage() };
   readonly progress: Progress = { phase: "starting", since: Date.now(), doing: "", unread: 0 };
+  /** The checks that the child and its own children ran, and what changed files. */
+  readonly receipts = new Receipts();
   private readonly process: PiProcess;
   private readonly onChange: () => void;
   private readonly onEnd: (outcome: Outcome) => void;
   private readonly onAnswer: () => void;
   private readonly onLong: () => void;
   private readonly refuses: Launch["refuses"];
+  private readonly passOn: Launch["passOn"];
   private readonly watch: NodeJS.Timeout;
   /** Resolves when the brief is on its way. A message that comes earlier waits for it. */
   private readonly briefed: Promise<void>;
@@ -193,6 +199,7 @@ export class Pass {
     this.onEnd = onEnd;
     this.byProvider = launch.stop;
     this.refuses = launch.refuses;
+    this.passOn = launch.passOn;
     this.process = new PiProcess({
       args: launch.args,
       cwd: launch.cwd,
@@ -355,6 +362,10 @@ export class Pass {
   private report(text: unknown): void {
     const report = parseReport(text);
     if (report?.type === "usage") addUsage(this.spent.usage, report.usage);
+    if (report?.type === "check" || report?.type === "change") {
+      this.receipts.add(report);
+      this.passOn(report);
+    }
     if (report?.type !== "pending") return;
     this.pendingWork = report.count;
     this.maybeFinish();

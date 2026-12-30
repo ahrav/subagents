@@ -1,4 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
+import type { Change, Check } from "./receipts.ts";
 
 /** Set in each child process to its depth below the main session, counted from 1. */
 export const DEPTH_ENV = "PI_SUBAGENTS_DEPTH";
@@ -96,13 +97,21 @@ export type Report =
   /** How many things will wake the child after it settles: its own running children and waits. */
   | { type: "pending"; count: number }
   /** What a grandchild used. */
-  | { type: "usage"; usage: Usage };
+  | { type: "usage"; usage: Usage }
+  /** A check that the child or a grandchild ran. */
+  | { type: "check"; check: Check }
+  /** What can have changed files since, so that an earlier check is out of date. */
+  | { type: "change"; change: Change };
+
+const REPORTS = ["pending", "usage", "check", "change"];
 
 export function parseReport(text: unknown): Report | undefined {
   if (typeof text !== "string") return undefined;
   try {
     const value = JSON.parse(text) as Report;
-    return value.type === "pending" || value.type === "usage" ? value : undefined;
+    if (value.type === "check" && typeof value.check?.command !== "string") return undefined;
+    if (value.type === "change" && typeof value.change?.what !== "string") return undefined;
+    return REPORTS.includes(value.type) ? value : undefined;
   } catch {
     return undefined;
   }

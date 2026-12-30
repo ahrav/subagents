@@ -4,7 +4,6 @@ import { type Inbox, NOTICE } from "./inbox.ts";
 import type { Child, Manager } from "./manager.ts";
 import { baseName } from "./models.ts";
 import { activity } from "./pass.ts";
-import { openScreen } from "./screen.ts";
 import { age, ends, oneLine } from "./steps.ts";
 import { unquoted } from "./tags.ts";
 import type { Waits } from "./waits.ts";
@@ -135,7 +134,7 @@ export class Strip {
 
 /** A result as the user sees it: the head line and the first lines, or all of it when expanded. */
 export function noticeText(content: string, options: Pick<MessageRenderOptions, "expanded" | "keyHint">, theme: Pick<Theme, "fg">): string {
-  const lines = content.split("\n").filter((l) => !/^<\/(subagent|wait)>$/.test(l));
+  const lines = content.split("\n").filter((l) => !/^<(?:\/(?:subagent|wait)|\/?receipt)>$/.test(l));
   const styled = lines.map((line) => {
     const head = /^<(subagent|wait) (?:name|id)="([^"]*)"(?: state="([^"]*)")?(?:.*minutes="([^"]*)")?(?:.*(?:label|task)="([^"]*)")?/.exec(line);
     if (!head) return line;
@@ -205,7 +204,8 @@ function run(manager: Manager, role: string, prompt: string): string | undefined
   return manager.launch({ role, prompt, label: oneLine(prompt).slice(0, 60) }).children[0]?.id;
 }
 
-async function show(ctx: ExtensionContext, manager: Manager, first?: string): Promise<void> {
+async function show(screen: Promise<typeof import("./screen.ts")>, ctx: ExtensionContext, manager: Manager, first?: string): Promise<void> {
+  const { openScreen } = await screen;
   manager.screenSeen = true;
   for (let id = first; ; ) {
     const outcome = await openScreen(ctx, manager, id);
@@ -219,8 +219,11 @@ async function show(ctx: ExtensionContext, manager: Manager, first?: string): Pr
 }
 
 export function registerView(pi: ExtensionAPI, manager: Manager, waits: Waits, key: string): void {
+  // A child has no screen, so it starts without it. The main session loads it now, since the files can be of another version by the time that it opens.
+  const screen = import("./screen.ts");
+  screen.catch(() => {});
   pi.registerMessageRenderer(NOTICE, (message, options, theme) => new Text(noticeText(typeof message.content === "string" ? message.content : "", options, theme), options.outputPad, 0));
-  if (key) pi.registerShortcut(key as Parameters<typeof pi.registerShortcut>[0], { description: "Open the subagents screen", handler: (ctx) => (ctx.mode === "tui" ? show(ctx, manager) : undefined) });
+  if (key) pi.registerShortcut(key as Parameters<typeof pi.registerShortcut>[0], { description: "Open the subagents screen", handler: (ctx) => (ctx.mode === "tui" ? show(screen, ctx, manager) : undefined) });
   pi.registerCommand("subagents", {
     description: "Watch, read, message, stop and start subagents",
     getArgumentCompletions: (prefix) => {
@@ -249,7 +252,7 @@ export function registerView(pi: ExtensionAPI, manager: Manager, waits: Waits, k
           const { roles, problems } = manager.roles();
           ctx.ui.notify([...[...roles.values()].map((r) => `${r.name}: ${r.models.join(", ") || "session model"} ${r.thinking ?? ""} (${r.file})`), ...problems].join("\n"), "info");
         } else if (verb === "help") ctx.ui.notify(USAGE, "info");
-        else if (ctx.mode === "tui") await show(ctx, manager, verb ? manager.find(verb).id : undefined);
+        else if (ctx.mode === "tui") await show(screen, ctx, manager, verb ? manager.find(verb).id : undefined);
         else list();
       } catch (error) {
         ctx.ui.notify((error as Error).message, "error");

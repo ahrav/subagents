@@ -11,7 +11,7 @@ import { type Launch, type Outcome, Pass, type Place, type Spent, type State } f
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
-import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, ROLES_EVENT, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
+import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
 import { inert, tag } from "./tags.ts";
@@ -56,6 +56,10 @@ export interface Saved {
   spent: Spent;
   /** Of its last pass alone. */
   turns?: number;
+  /** What the tool results of its last pass say of the checks that it ran, where there is something to say. */
+  receipt?: string;
+  /** The bytes of the child's session file that are of that pass, since all passes and all forks of this session share the file. The second is missing while the pass goes on. */
+  part?: [from: number, to?: number];
   /** The id of the child that works on the same brief on another model family. */
   twin?: string;
 }
@@ -100,8 +104,8 @@ export interface Launched {
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, turns, twin } = c;
-  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(turns === undefined ? {} : { turns }), ...(twin === undefined ? {} : { twin }) };
+  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, turns, receipt, part, twin } = c;
+  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(turns === undefined ? {} : { turns }), ...(receipt === undefined ? {} : { receipt }), ...(part === undefined ? {} : { part }), ...(twin === undefined ? {} : { twin }) };
 };
 
 /**
@@ -165,6 +169,8 @@ const actual = (child: Child, pass: Pass): { model: string; effort: string } => 
 
 const active = (c: Saved): boolean => c.state === "queued" || c.state === "running";
 
+const receiptOf = (child: Child): string => (child.receipt === undefined ? "" : tag("receipt", {}, child.receipt));
+
 /** What a child runs on now, or gave its last answer on. */
 const ranOn = (child: Child): { model: string; effort: string } => (child.pass ? actual(child, child.pass) : (child.ran ?? child));
 
@@ -205,6 +211,7 @@ export class Manager {
   onChange: () => void = () => {};
   private readonly listeners = new Set<() => void>();
   onUsage: (usage: Usage) => void = () => {};
+  onReceipt: (report: Report) => void = () => {};
   private readonly children = new Map<string, Child>();
   private readonly byName = new Map<string, string>();
   private readonly agentDir: string;
@@ -246,6 +253,7 @@ export class Manager {
     this.ctx = undefined;
     this.onChange = () => {};
     this.onUsage = () => {};
+    this.onReceipt = () => {};
     this.inbox.unbind();
   }
 
@@ -449,7 +457,7 @@ export class Manager {
     ];
     if (other.length) throw new Error(`Nothing was sent. ${child.name} goes on ${other.join(" and ")}, as it was started. Start a new subagent for anything else.`);
     const kept = Object.entries({ role: [asked.role, child.role], level: [asked.thinking ?? effort, child.effort], name: [asked.name?.trim(), child.name] }).filter(([, [wish, has]]) => wish && wish !== has);
-    child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${inert(against.text ?? this.lastText(against))}` : message);
+    child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${[inert(against.text ?? this.lastText(against)), receiptOf(against)].filter(Boolean).join("\n")}` : message);
     this.enqueue([child], asked.call, asked.label);
     return kept.length ? [`${child.name} keeps what it was started with: ${kept.map(([what, [, has]]) => `${what} ${has}`).join(", ")}.`] : [];
   }
@@ -600,14 +608,19 @@ export class Manager {
     const text = active(child) ? "" : (child.text ?? this.lastText(child));
     if (text) lines.push(child.state === "done" ? "" : "Its last words:", shorten(text, chars, `whole answer at the end of ${file ?? "its session"}`));
     if (child.state !== "done" && file) lines.push(`Session: ${file}`);
-    return tag("subagent", facts, lines.filter((l, i) => l || i > 0).join("\n"));
+    return tag("subagent", facts, lines.filter((l, i) => l || i > 0).join("\n"), active(child) ? "" : receiptOf(child));
   }
 
-  /** The last assistant text in the child's session file, for a child that ended before this process started. */
+  private sizeOf(child: Child): number {
+    const file = this.file(child);
+    return (file && fs.statSync(file, { throwIfNoEntry: false })?.size) || 0;
+  }
+
+  /** The last assistant text of the child's last pass in its session file, for a child that ended before this process started. */
   private lastText(child: Child): string {
     const file = this.file(child);
     if (!file) return "";
-    const lines = fs.readFileSync(file, "utf8").split("\n");
+    const lines = fs.readFileSync(file).subarray(...(child.part ?? [])).toString("utf8").split("\n");
     for (const line of lines.reverse()) {
       if (!line.includes('"role":"assistant"')) continue;
       try {
@@ -756,6 +769,7 @@ export class Manager {
       delete child.error;
       delete child.endedAt;
       delete child.told;
+      delete child.receipt;
     }
     for (const child of children) {
       const { id, name, role, label, model, effort, cwd, dir } = child;
@@ -783,6 +797,7 @@ export class Manager {
     child.startedAt = Date.now();
     delete child.text;
     delete child.freed;
+    child.part = [this.sizeOf(child)];
     child.behind = child.stop === undefined ? undefined : [...(child.brief ?? []), ...(child.said ?? [])];
     try {
       // Several messages go out as one text, so that counts beside each of them.
@@ -833,7 +848,7 @@ export class Manager {
     const parentFile = ctx.sessionManager.getSessionFile();
     // The path can be relative to this process, and the child can work in another folder.
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
-    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
+    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), passOn: (report) => this.onReceipt(report), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 
   private roleFile(child: Child): string {
@@ -858,6 +873,9 @@ export class Manager {
       }
       child.ran = ran;
       child.faults = [pass.faults, outcome.note].filter(Boolean).join("\n");
+      const receipt = pass.receipts.text(child.cwd, outcome.text);
+      if (receipt !== undefined) child.receipt = receipt;
+      child.part = [child.part?.[0] ?? 0, this.sizeOf(child)];
       child.spent.turns += pass.spent.turns;
       addUsage(child.spent.usage, pass.spent.usage);
       const { model } = ran;

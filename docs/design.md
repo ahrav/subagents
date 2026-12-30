@@ -36,6 +36,7 @@ The design follows a review of how subagent tools were used across a large set o
 | `tags.ts` | The tags around a result and a wait, and foreign text without its imitations of them |
 | `ladder.ts` | In a child: steps effort down at rate limits |
 | `writes.ts` | In a child: refuses a `write` over what the child has not seen |
+| `receipts.ts` | In a child: tells the parent of each check and each change of a file. In the parent: what a result says of them |
 | `view.ts` | Strip above the prompt, how calls and results are drawn, `/subagents` |
 | `screen.ts` | The screen: layout, keys, mouse |
 | `reader.ts` | The window onto a run: scrolling, selection, open steps |
@@ -144,6 +145,19 @@ The design follows a review of how subagent tools were used across a large set o
 34. Two outputs of `until: change` are equal when their whole content and their exit code
     are. The name of pi's file does not count, and a change that pi's cut hides does.
     Where pi could keep no more than a part, the wait ends and says so.
+35. A result carries a receipt of the checks that the child ran in that pass: tests, linters,
+    type checks and builds, also those of its `wait_for`, its scripts and its own children.
+    The extension takes it from tool results. It stands in a tag of its own behind the
+    child's words, and those cannot imitate that tag. Without a check it says so where the
+    child changed a file or its words speak of a check, and otherwise there is none.
+36. A check has passed only where it ended with exit code 0, nothing but `&&` joins the
+    commands of its line, and its output speaks of no failure and of some test. Any other
+    line is not proven, and the receipt quotes the line of the output that sums up. Each
+    check has the time at which it began, and each change the time at which it was
+    through, so the order holds across a child and its own children. A check is out of
+    date once a `write` or an `edit` was through after it began. A command that can have
+    changed a file makes it perhaps out of date. The receipt names what came after it.
+    A receipt stands behind the answer of its own pass alone, also in a fork.
 
 ## Plan
 

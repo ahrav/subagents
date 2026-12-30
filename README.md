@@ -185,6 +185,11 @@ here.
 - A result of `wait_for` holds up to 4,000 characters of the output. Where it leaves something out, it names a file with all of
   it. Only you can read that file, and it goes when the session ends. Where pi has kept the output itself, above 50 KB or 2,000
   lines, the result names pi's file.
+- Behind a child's answer stands a receipt where there is something to say: the tests, linters, type checks and builds that
+  it ran, and how each one ended. This package writes it from the child's tool results, so "tests pass" is backed by a run
+  or shown as unproven. Only a command with exit code 0 and without a pipe, `;` or `||` counts as passed, since
+  `npm test | tail` ends with 0 whatever happened. A check that began before the child's last change of a file is out of
+  date. A script that hides a failure behind exit code 0 and prints none still counts as passed.
 - A child keeps what `--no-extensions`, `--no-context-files`, `--no-skills`, `--no-mcp` and `--exclude-tools` took from
   your session. `--tools` names what your session calls itself; a child has the tools of its role.
 - In a program that runs pi inside, no child starts until `extensions` in the settings lists what it may load, since pi

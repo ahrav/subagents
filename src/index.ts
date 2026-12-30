@@ -5,14 +5,15 @@ import { installLadder } from "./ladder.ts";
 import { type Child, Manager, refTo } from "./manager.ts";
 import { Strip, describe, drawn, registerView } from "./view.ts";
 import { EFFORTS, type Effort } from "./models.ts";
-import { type Became, type Details, REPORT_KEY, depth } from "./protocol.ts";
+import { type Became, type Details, REPORT_KEY, type Report, depth } from "./protocol.ts";
+import { keepReceipts } from "./receipts.ts";
 import { inert } from "./tags.ts";
 import { isNested } from "./pass.ts";
 import { Waits } from "./waits.ts";
 import { guardWrites } from "./writes.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
-const PARKED_VERSION = 4;
+const PARKED_VERSION = 5;
 const PARKED = Symbol.for("subagents.parked");
 const LOADED = Symbol.for("subagents.loaded");
 
@@ -229,12 +230,14 @@ export default function subagents(pi: ExtensionAPI): void {
     if (widget) widget.update();
     else if (status !== shown) ui?.setStatus("subagents", (shown = status));
   };
+  const tell = (word: Report): void => ui?.setStatus(REPORT_KEY, JSON.stringify(word));
   const report = (): void => {
     const count = pending();
     if (level === 0 || count === reported) return;
     reported = count;
-    ui?.setStatus(REPORT_KEY, JSON.stringify({ type: "pending", count }));
+    tell({ type: "pending", count });
   };
+  if (level > 0) keepReceipts(pi, tell);
   waits = new Waits(manager.inbox, () => manager.folder(), show);
 
   const awaited: Child[] = [];
@@ -267,7 +270,8 @@ export default function subagents(pi: ExtensionAPI): void {
     }
     manager.bind(pi, ctx);
     manager.onChange = show;
-    if (level > 0) manager.onUsage = (usage) => ctx.ui.setStatus(REPORT_KEY, JSON.stringify({ type: "usage", usage }));
+    if (level > 0) manager.onUsage = (usage) => tell({ type: "usage", usage });
+    if (level > 0) manager.onReceipt = tell;
     manager.restore(ctx, event.reason);
     if (level === 0 && manager.problems.length && ctx.hasUI) ctx.ui.notify(`subagents:\n${manager.problems.join("\n")}`, "warning");
     show();
