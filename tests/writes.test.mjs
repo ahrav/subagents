@@ -142,7 +142,11 @@ test("one alone takes over an abandoned claim, and a claim ends also where the s
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-claims-"));
   const before = process.env.TMPDIR;
   process.env.TMPDIR = dir;
-  t.after(() => ((process.env.TMPDIR = before), fs.rmSync(dir, { recursive: true })));
+  t.after(() => {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+    fs.rmSync(dir, { recursive: true });
+  });
   const folder = path.join(dir, `subagents-claims-${process.getuid()}`);
   const first = await guard(dir).begin("write", "a.txt");
   const [name] = fs.readdirSync(folder);

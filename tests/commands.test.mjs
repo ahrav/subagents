@@ -148,9 +148,10 @@ const words = (s) => s.notices().join("\n").match(/It has been in one command fo
 await run("a script counts from its start, but not while it waits for children, and each command in it has one word", SCRIPTED, async (s) => {
   const child = (name, args) => agent(script(call("script", args), { text: "through" }), { name, subagent_type: "hand" }).tools[0];
   const slow = { description: "x", prompt: script(...Array.from({ length: 6 }, () => bash("sleep 1")), { text: "k" }), run_in_background: false };
-  const overlap = Array.from({ length: 9 }, (_, i) => [i * 500, "bash", { command: `: laps; sleep 2` }]);
-  await s.prompt({ tools: [child("many", { loop: 30 }), child("laps", { calls: overlap }), child("waits", { calls: [[0, "Agent", slow]] }), child("two", { calls: [[0, "bash", { command: `: first; ${HANGS}` }], [5000, "bash", { command: `: second; ${HANGS}` }]] })] }, { text: "ok" });
-  await until(() => s.notices().join("").match(/through/g)?.length === 3, "the first three", 30_000);
+  // A look at the commands comes every three seconds, so each script lasts long enough for one that finds it late.
+  const overlap = Array.from({ length: 18 }, (_, i) => [i * 500, "bash", { command: `: laps; sleep 2` }]);
+  await s.prompt({ tools: [child("many", { loop: 45 }), child("laps", { calls: overlap }), child("waits", { calls: [[0, "Agent", slow]] }), child("two", { calls: [[0, "bash", { command: `: first; ${HANGS}` }], [5000, "bash", { command: `: second; ${HANGS}` }]] })] }, { text: "ok" });
+  await until(() => s.notices().join("").match(/through/g)?.length === 3, "the first three", 60_000);
   await until(() => /second/.test(words(s).join("")), "the word on the second command");
   assert.deepEqual(words(s).map((w) => w.match(/minutes: (script|bash : \w+)/)[1]).sort(), ["bash : first", "bash : second", "script", "script"], "none of the one that waited for a child");
   assert.match(s.notices().join("\n"), /name="many" state="running"/);
