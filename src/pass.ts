@@ -273,7 +273,7 @@ export class Pass {
   }
 
   /** Hands the child a message for its next step, where the session may send to its model. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
-  async steer(message: string): Promise<"read" | "taken" | "over"> {
+  async steer(message: string, onRead: () => void = () => {}): Promise<"read" | "taken" | "over"> {
     if (this.outcome) return "over";
     await this.allow();
     // The pass can have ended meanwhile, and its process still be there.
@@ -281,7 +281,7 @@ export class Pass {
     this.progress.unread += 1;
     this.onChange();
     try {
-      if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" })) !== "handled") return "read";
+      if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" }, onRead)) !== "handled") return "read";
       this.progress.unread -= 1;
       return "taken";
     } catch {
@@ -291,13 +291,13 @@ export class Pass {
   }
 
   /** Cuts the child's current step short and gives it the message at once. */
-  async interrupt(message: string): Promise<"read" | "taken" | "over"> {
+  async interrupt(message: string, onRead?: () => void): Promise<"read" | "taken" | "over"> {
     await this.allow();
     if (this.outcome) return "over";
     this.open += 1;
     try {
       await this.process.request({ type: "abort" });
-      return await this.steer(message);
+      return await this.steer(message, onRead);
     } catch {
       return "over";
     } finally {
@@ -312,8 +312,11 @@ export class Pass {
     this.process.kill();
   }
 
-  /** Resolves with pi's word on what became of the message. */
-  private async submit(command: Record<string, unknown>): Promise<string | undefined> {
+  /**
+   * Resolves with pi's word on what became of the message. `onRead` runs with that word, where the model gets the message: an answer or a stop can stand
+   * right behind it, and is read before the promise resolves.
+   */
+  private async submit(command: Record<string, unknown>, onRead: () => void = () => {}): Promise<string | undefined> {
     this.open += 1;
     let answered = false;
     let became: string | undefined;
@@ -330,6 +333,7 @@ export class Pass {
           this.settled = false;
           this.begun = true;
         }
+        if (disposition !== "handled") onRead();
         close();
         // pi starts no run for such a message, so no `agent_settled` follows. The extension can start one by itself, as a command does. Another message
         // that is still on its way decides for itself, and a run that has started may take its time to its first request.

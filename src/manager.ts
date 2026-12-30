@@ -480,13 +480,15 @@ export class Manager {
     }
     if (child.pass) {
       this.refuseBehindStop(child);
-      const became = now ? await child.pass.interrupt(message) : await child.pass.steer(message);
+      const onRead = (): void => {
+        if (child.pass?.stopped === undefined) child.said = [...(child.said ?? []), digest(message)];
+      };
+      const became = now ? await child.pass.interrupt(message, onRead) : await child.pass.steer(message, onRead);
       if (became === "taken") return { became, words: `An extension of ${child.name}'s session took the message for itself, so its model does not get it.` };
-      if (became === "read" && child.pass?.stopped === undefined) {
-        child.said = [...(child.said ?? []), digest(message)];
+      if (became === "read") {
         this.save(child);
+        return { became, words: now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.` };
       }
-      if (became === "read") return { became, words: now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.` };
       await child.ended;
       // Another message can have started the next pass by now.
       return this.send(child, message, now, call);
