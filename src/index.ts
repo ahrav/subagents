@@ -210,7 +210,10 @@ export default function subagents(pi: ExtensionAPI): void {
   const parked = slots[PARKED];
   slots[PARKED] = undefined;
   const manager = parked?.version === PARKED_VERSION ? parked.manager : new Manager(getAgentDir());
-  if (parked && parked.manager !== manager) void parked.manager.close();
+  if (parked && parked.manager !== manager) {
+    manager.inherit(parked.manager);
+    void parked.manager.close();
+  }
   let ui: ExtensionContext["ui"] | undefined;
   let reported = 0;
   let shown: string | undefined;

@@ -11,7 +11,7 @@ const receipt = (text) => {
   assert.equal(parts.length, 1, text);
   return parts[0].split("\n").slice(2, -2);
 };
-const HEAD = "Checks that it ran, by its tool results. One that passed and is not out of date need not run again.";
+const HEAD = "Checks that it ran, by its tool results:";
 const NONE = "No test, lint, type check or build shows in its tool results.";
 /** Prints as a test run does and ends as it is told. */
 const TESTS = { "test.sh": '#!/bin/sh\necho "ran 3 tests"\necho "$1 failed, $((3 - $1)) passed"\n[ "$1" = 0 ]\n', "lint.sh": "#!/bin/sh\nexit 0\n" };
@@ -151,12 +151,17 @@ test("the last run of a command counts, and a long list keeps what did not pass"
   for (let i = 0; i < 60; i += 1) ran(`npm test -- ${i}`, 0);
   ran("mypy", 1);
   for (let i = 0; i < 20; i += 1) ran(`npm test -- ${i}`, 0);
-  assert.deepEqual([lines().length, ...lines().slice(0, 3), ...lines().slice(-2)], [9, "- npm test (in sub): failed with exit code 1", "- pytest: failed with exit code 2", "- mypy: failed with exit code 1", "- npm test -- 19: passed", "- and 32 more"]);
+  assert.deepEqual([lines().length, ...lines().slice(0, 3), ...lines().slice(-2)], [9, "- npm test (in sub): failed with exit code 1", "- pytest: failed with exit code 2", "- mypy: failed with exit code 1", "- npm test -- 19: passed", "- and 56 more"]);
+  ran("npm test -- 30", 1, { at: 3 });
+  assert.equal(lines().at(-1), "- and 56 more", "a late word on an earlier run changes nothing");
   changed("a.ts");
   ran("tsc", 0);
   assert.equal(lines().at(-2), "- tsc: passed");
   assert.match(lines().join("\n"), /- npm test -- 19: passed\. Out of date: a\.ts changed after it/);
-  assert.equal(lines().at(-1), "- and 32 more, of which 32 did not pass or are out of date");
+  assert.equal(lines().at(-1), "- and 57 more, of which 57 did not pass or are out of date");
+  // One that comes back is in the list again.
+  ran("npm test -- 30", 0);
+  assert.equal(lines().at(-1), "- and 57 more, of which 57 did not pass or are out of date");
 });
 
 test("a check is out of date by the time at which it began, whoever hears of it first", () => {

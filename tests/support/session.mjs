@@ -235,7 +235,7 @@ export class Session {
     if (this.killed) return;
     assert.equal(this.rest, "", "the end of what pi wrote");
     for (const [tool, count] of Object.entries(this.asked)) assert.equal(new Set(ended.filter((r) => r.toolName === tool).map((r) => r.toolCallId)).size, count, `results of ${tool}`);
-    if (this.due) assert.ok(log.slice(this.earlier).some((r) => r.depth === 0), "the log of requests holds this run's");
+    if (this.due) assert.ok(log.slice(this.earlier).some((r) => r.depth === Number(this.env.PI_SUBAGENTS_DEPTH ?? 0)), "the log of requests holds this run's");
   }
 }
 

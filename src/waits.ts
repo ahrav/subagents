@@ -49,6 +49,9 @@ const LONGEST_MS = 2 ** 31 - 1;
 
 const pause = (ms: number, signal: AbortSignal): Promise<void> => sleep(ms, undefined, { signal }).catch(() => {});
 
+/** The ids of waits begin anew behind a reload, and a notice of an earlier one can still be in the inbox then. */
+const noticeOf = (wait: Wait): string => `${wait.id} ${wait.startedAt}`;
+
 /** Takes away the file with the output of a run that nobody hears of. */
 const drop = async (file: string | undefined): Promise<void> => {
   if (file) await rm(file, { force: true }).catch(() => {});
@@ -98,7 +101,7 @@ export class Waits {
       }
       const where = file ? `the whole output is in ${file}` : "run the command again for all of it";
       const body = (chars: number): string => `${news}\n${shorten(wait.last, Math.min(chars, OUTPUT_CHARS), where)}`.replace(/\n{2,}/g, "\n").trimEnd();
-      if (news) this.inbox.add({ id: wait.id, render: (chars) => tag("wait", { id: wait.id, label: request.label }, body(chars)) });
+      if (news) this.inbox.add({ id: noticeOf(wait), render: (chars) => tag("wait", { id: wait.id, label: request.label }, body(chars)) });
       this.onChange();
     });
     this.onChange();
@@ -118,7 +121,7 @@ export class Waits {
   close(why?: string): void {
     for (const wait of [...this.waits.values()]) {
       this.cancel(wait.id);
-      if (why) this.inbox.add({ id: wait.id, render: () => tag("wait", { id: wait.id, label: wait.request.label }, `Stopped: ${why}. Start it again if it still matters: ${wait.request.command}`) });
+      if (why) this.inbox.add({ id: noticeOf(wait), render: () => tag("wait", { id: wait.id, label: wait.request.label }, `Stopped: ${why}. Start it again if it still matters: ${wait.request.command}`) });
     }
   }
 

@@ -346,6 +346,8 @@ const passed = ({ code, doubt }: Check): boolean => code === 0 && doubt === unde
 /** What the tool results of one pass say of its checks, also of those that the child's own children ran. */
 export class Receipts {
   private checks: Check[] = [];
+  /** The checks that no longer have a place in the list, by key. A result counts them. */
+  private readonly beyond = new Map<string, Check>();
   /** The last three changes of files, and the last commands that can have been one. A check that none of these came after is up to date. */
   private changes: Change[] = [];
   private perhaps: Change[] = [];
@@ -363,11 +365,13 @@ export class Receipts {
       const same = this.checks.findIndex(({ key }) => key === check.key);
       if (same !== -1 && this.checks[same]!.at > check.at) return;
       if (same !== -1) this.checks.splice(same, 1);
+      if ((this.beyond.get(check.key)?.at ?? 0) > check.at) return;
+      this.beyond.delete(check.key);
       this.checks.push(check);
       this.checks.sort((a, b) => a.at - b.at);
       if (this.checks.length <= KEPT) return;
       const spare = [this.checks.findIndex((one) => this.after(one).length), this.checks.findIndex(passed), 0].find((at) => at !== -1)!;
-      this.checks.splice(spare, 1);
+      for (const { said: _, ...one } of this.checks.splice(spare, 1)) this.beyond.set(one.key, { ...one, command: "" });
     }
   }
 
@@ -395,9 +399,9 @@ export class Receipts {
       const age = after.length ? `. Out of date: ${after.join(", ")} changed after it` : perhaps ? `. Perhaps out of date: ${perhaps.what} came after it` : "";
       return `- ${command}${check.cwd === cwd ? "" : ` (in ${path.relative(cwd, check.cwd) || check.cwd})`}: ${how}${said ? `. Its output says: ${said}` : ""}${age}`;
     });
-    const rest = this.checks.filter((check) => !kept.has(check));
+    const rest = [...this.beyond.values(), ...this.checks.filter((check) => !kept.has(check))];
     const open = rest.filter((check) => old(check) || !passed(check)).length;
     if (rest.length) lines.push(`- and ${rest.length} more${open ? `, of which ${open} did not pass or are out of date` : ""}`);
-    return ["Checks that it ran, by its tool results. One that passed and is not out of date need not run again.", ...lines].join("\n");
+    return ["Checks that it ran, by its tool results:", ...lines].join("\n");
   }
 }

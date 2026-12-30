@@ -231,5 +231,6 @@ await test("the check stands behind a reload of the child", { timeout: 60_000 },
   assert.equal(there(s, "a.txt"), "a\n");
   assert.deepEqual(s.results("write").map(({ text }) => UNREAD.test(text)), [true, true]);
   assert.match(s.results("wait_for")[0].text, /Nothing is being waited for/, "the tools are there too");
-  await s.stop({ check: false });
+  s.fails(2, UNREAD);
+  await s.stop();
 });
