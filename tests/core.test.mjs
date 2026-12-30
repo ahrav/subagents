@@ -460,6 +460,17 @@ for (const [what, work] of [
     assert.deepEqual([out.status, out.signal, out.error], [0, null, undefined], out.stderr);
     const sent = s.requests(0);
     assert.ok(sent[5].at - sent[4].at < 6000, `the next try came ${sent[5].at - sent[4].at} ms behind the failed one`);
+    assert.ok(sent.slice(6).some((r) => /^<wait |state="done"/.test(r.last)), "the model hears how the work ended");
     assert.match(out.stdout, /final words/, out.stderr);
   });
 }
+
+await run("a print run stays for its wait where another extension asks for a request that nothing can answer", { files: { "bare.ts": `export default function (pi) {
+  let asked = false;
+  pi.on("agent_before_settle", () => (asked ? undefined : ((asked = true), { continue: true })));
+}` } }, async (s) => {
+  const steps = script({ tools: [waiting("build", 3)] }, { text: "waiting" }, ...Array(3).fill({ text: "final words" }));
+  const out = spawnSync(process.execPath, [pi, "-p", "-e", "bare.ts", "-e", entry, "--model", "scripted/claude-one", steps], { cwd: s.cwd, encoding: "utf8", timeout: 40_000, env: s.env });
+  assert.deepEqual([out.status, out.signal, out.error], [0, null, undefined], out.stderr);
+  assert.ok(s.requests(0).some((r) => r.last.startsWith("<wait ")), "the wait's word reaches the model");
+});

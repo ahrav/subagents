@@ -316,8 +316,9 @@ export default function subagents(pi: ExtensionAPI): void {
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }] };
   });
   pi.on("agent_before_settle", async (event, ctx) => {
-    // A print run ends its process when it settles, so it stays until its children and waits are through.
-    if (!event.continue && (ctx.mode === "print" || ctx.mode === "json")) while (inbox.size === 0 && manager.activeCount + waits.size > 0) await new Promise((resolve) => setTimeout(resolve, 100));
+    // A print run ends its process when it settles, so it stays until its children and waits are through, unless an earlier handler has asked for one
+    // more request that can run.
+    if (!(event.continue && event.context.canContinue) && (ctx.mode === "print" || ctx.mode === "json")) while (inbox.size === 0 && manager.activeCount + waits.size > 0) await new Promise((resolve) => setTimeout(resolve, 100));
     const message = inbox.take();
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }], continue: true };
   });
