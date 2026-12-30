@@ -46,6 +46,17 @@ export function familyOf(model: Pick<AnyModel, "id">): string {
   return FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? name;
 }
 
+/**
+ * The order in which the extensions of a child may change its model, without the families in `apart`. `order` is the session's own, as words
+ * `provider/id`. Undefined where the session has none: this package names no order of its own.
+ */
+export function orderApart(order: string | undefined, apart: readonly string[]): string | undefined {
+  return order
+    ?.split(/\s+/)
+    .filter((ref) => ref && !apart.includes(familyOf({ id: ref.slice(ref.indexOf("/") + 1) })))
+    .join(" ");
+}
+
 export interface ModelRequest {
   text: string;
   effort?: Effort;

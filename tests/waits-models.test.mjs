@@ -229,6 +229,42 @@ await run("a check runs outside the author's family", {}, async (s) => {
   assert.deepEqual(s.requests(1).map((r) => r.model), ["gpt-one", "claude-one", "gpt-one"]);
 });
 
+/** An extension of the login: it says which order it was given, and moves the session to the model in MOVE ahead of the second answer. */
+const ORDERED = `import { appendFileSync } from "node:fs";
+export default (pi) => {
+  if (!process.env.PI_SUBAGENT_CHILD) return;
+  appendFileSync(process.env.SCRIPT_LOG + ".order", JSON.stringify(process.env.FILTER_RECOVERY_ORDER ?? null) + "\\n");
+  pi.on("turn_end", async (_event, ctx) => { if (process.env.MOVE) await pi.setModel(ctx.modelRegistry.find("scripted", process.env.MOVE)); });
+};`;
+const orders = (s) => fs.readFileSync(`${s.log}.order`, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+const ORDER = "scripted/claude-two scripted/gpt-one scripted/plain";
+
+await run("a check gets an order of models without the author's family, and other children keep the session's", { extensions: { "moves.ts": ORDERED }, env: { FILTER_RECOVERY_ORDER: ORDER } }, async (s) => {
+  const ask = (more) => agent(script({ text: "k" }), { run_in_background: false, ...more });
+  await s.prompt(ask({ name: "author", model: "claude-one" }), ask({ against: "author" }), ask({ pair: true, model: "gpt-one" }), ask({ against: "author", model: "claude-two" }), { text: "ok" });
+  await s.settled(1);
+  const [author, check, one, two, named] = orders(s);
+  assert.equal(author, ORDER);
+  assert.equal(check, "scripted/gpt-one scripted/plain");
+  assert.deepEqual([one, two].sort(), ["scripted/claude-two scripted/plain", "scripted/gpt-one scripted/plain"]);
+  assert.equal(named, ORDER, "the call named a model of the author's family");
+});
+
+await run("without an order in the session a child gets none", { extensions: { "moves.ts": ORDERED } }, async (s) => {
+  await s.prompt(agent(script({ text: "k" }), { name: "author", model: "claude-one", run_in_background: false }), agent(script({ text: "k" }), { against: "author", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.deepEqual(orders(s), [null, null]);
+});
+
+await run("the result says which answers of a check came from the author's family", { extensions: { "moves.ts": ORDERED }, env: { MOVE: "claude-two" } }, async (s) => {
+  const work = script(call("bash", { command: "true" }), { text: "seen" });
+  await s.prompt(agent(script({ text: "k" }), { name: "author", model: "claude-one", run_in_background: false }), agent(work, { against: "author", model: "gpt-one", run_in_background: false }), agent(work, { model: "gpt-one", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  const [, check, plain] = s.results("Agent").map((r) => r.text);
+  assert.match(check, /1 of its 2 answers came from scripted\/claude-two, a model of the family that it was to stay outside of/);
+  assert.doesNotMatch(plain, /stay outside of/);
+});
+
 await run("a project's role with a second family runs on the model that it names", { settings: { enabledModels: ["scripted/*", "second/*"] }, env: { SCRIPT_SECOND: "1" }, args: ["--approve"], files: { ".pi/agents/check.md": "---\ndescription: d\nfamily: other\nmodel: second/grok-one\n---\nGo.", ".pi/agents/plain.md": "---\ndescription: d\nmodel: second/grok-one\n---\nGo." } }, async (s) => {
   const ask = (more) => agent(script({ text: "seen" }), { run_in_background: false, ...more });
   await s.prompt(ask({ subagent_type: "check", name: "author" }), ask({ name: "worker", model: "gpt-one" }), ask({ subagent_type: "plain", against: "worker" }), { text: "ok" });
