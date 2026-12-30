@@ -786,7 +786,8 @@ export class Manager {
     if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
     const parentFile = ctx.sessionManager.getSessionFile();
-    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${parentFile}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    // The path can be relative to this process, and the child can work in another folder.
+    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), stallMs: this.config.stallMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 

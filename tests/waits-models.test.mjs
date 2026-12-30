@@ -81,6 +81,23 @@ await run("a child may start a child; its result and cost come up; a third level
   assert.equal(below(below(top)[0]).length, 1);
 });
 
+await run("a child in another folder names its parent with a relative session directory", {
+  args: ["--session-dir", "session logs"],
+  files: { "other/keep": "" },
+  roles: { bare: "---\ndescription: test role\ntools: bash\n---\n" },
+}, async (s) => {
+  await s.prompt(agent(script({ text: "received" }), { name: "kid", cwd: "other", subagent_type: "bare", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^]*received/);
+  const { sessionFile } = (await s.rpc({ type: "get_state" })).data;
+  const top = fs.realpathSync(path.resolve(s.cwd, sessionFile));
+  const file = fs.readdirSync(s.dir, { recursive: true }).find((name) => name.endsWith(`_${s.id("kid")}.jsonl`));
+  assert.ok(file);
+  const head = JSON.parse(fs.readFileSync(path.join(s.dir, file), "utf8").split("\n", 1)[0]);
+  assert.ok(typeof head.parentSession === "string" && path.isAbsolute(head.parentSession));
+  assert.equal(fs.realpathSync(head.parentSession), top);
+});
+
 const fixed = "---\ndescription: fixed\nmodel: gpt-one\nthinking: low\ntools: bash\n---\nWork.";
 
 await run("Agent refuses what it cannot do, starts nothing, and names the way", {}, async (s) => {
