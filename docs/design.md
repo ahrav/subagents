@@ -33,7 +33,10 @@ The design follows a review of how subagent tools were used across a large set o
 | `process.ts` | The `pi --mode rpc` process |
 | `inbox.ts` | When finished work reaches the parent |
 | `waits.ts` | `wait_for` |
+| `tags.ts` | The tags around a result and a wait, and foreign text without its imitations of them |
 | `ladder.ts` | In a child: steps effort down at rate limits |
+| `writes.ts` | In a child: refuses a `write` over what the child has not seen |
+| `receipts.ts` | In a child: tells the parent of each check and each change of a file. In the parent: what a result says of them |
 | `view.ts` | Strip above the prompt, how calls and results are drawn, `/subagents` |
 | `screen.ts` | The screen: layout, keys, mouse |
 | `reader.ts` | The window onto a run: scrolling, selection, open steps |
@@ -108,6 +111,56 @@ The design follows a review of how subagent tools were used across a large set o
 27. Other extensions of the session hear of each pass, with its whole text, before it
     starts. Each result and each notice names its children by id, since a later child
     can take a name.
+28. The first line of a new child's session file names the file of the session that
+    started it, where that session has one. Without that the newest file can pass for
+    the user's own session.
+29. Text of a child, a provider or a command opens and closes no tag of a result or a
+    wait in what a model reads: the first sign of each imitation is written as `&lt;`.
+    Facts in the head of a tag are escaped too, since a model wrote the name and the
+    task. The task is that of the last call that named one, and minutes and turns are
+    both those of the last pass.
+30. A child's `write` over a file goes through only while that file is as the child last
+    read or wrote it, also in an earlier pass. Identity, size and time of change tell
+    that, and the content is not read. A new file and an empty one that the child never
+    read are free. An `edit` reads the file afresh, so it is not checked, and what it
+    left unseen stays unseen. What `bash` writes goes past the check. A child without the
+    tool `read` is not checked, since a refusal would leave it no way on.
+31. From the look at a file to the end of a `write` or an `edit` a child holds a claim on
+    it, a small file in a folder that only the user can open. A `write` or `edit` of
+    another child on that file is refused meanwhile, and none waits, so two children
+    cannot block each other. The holder renews its claim. One whose process is gone counts
+    for ten seconds, and then one child alone takes it over.
+32. The session hears once of each tool call of a child that takes longer than
+    `commandMinutes`, and the call goes on. That covers the commands of a child's
+    `wait_for` and those that a script of it runs. A script counts from its start. A
+    child's call does not count while it waits for the child's own children, since the
+    child hears what those do. The word is withdrawn when the call ends ahead of it.
+    Nothing reaches a session in the middle of a step, so each foreground call and each
+    wait of the session ends early for the word, and the results that it waited for
+    arrive as messages. A wait that begins later in the same step ends after a second.
+33. Where a result of `wait_for` leaves something out, it names a file with the whole
+    output. That is pi's own file where pi has kept one. Otherwise it is one that only
+    the user can read, in a folder that goes with the session. A run that nobody hears of
+    leaves no file of pi behind.
+34. Two outputs of `until: change` are equal when their whole content and their exit code
+    are. The name of pi's file does not count, and a change that pi's cut hides does.
+    Where pi could keep no more than a part, the wait ends and says so.
+35. A result carries a receipt of the checks that the child ran in that pass: tests, linters,
+    type checks and builds, also those of its `wait_for`, its scripts and its own children.
+    The extension takes it from tool results. It stands in a tag of its own behind the
+    child's words, and those cannot imitate that tag. Without a check it says so where the
+    child changed a file or its words speak of a check, and otherwise there is none.
+36. A check has passed only where it ended with exit code 0, nothing but `&&` joins the
+    commands of its line, and its output speaks of no failure and of some test. Any other
+    line is not proven, and the receipt quotes the line of the output that sums up. Each
+    check has the time at which it began, and each change the time at which it was
+    through, so the order holds across a child and its own children. A check is out of
+    date once a `write` or an `edit` was through after it began. A command that can have
+    changed a file makes it perhaps out of date. The receipt names what came after it.
+    A receipt stands behind the answer of its own pass alone, also in a fork.
+37. Foreground calls of one message run side by side, and the model takes its next step
+    with the results of all of them. The text of `Agent` rests on this where it tells the
+    model to collect the reports that belong together.
 
 ## Plan
 

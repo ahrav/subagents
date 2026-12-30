@@ -11,9 +11,9 @@ import { loadRoles, parseRole } from "../src/roles.ts";
 import { planTools } from "../src/tools.ts";
 
 test("a wrong or unknown setting keeps the default and is named", () => {
-  const { config, problems } = parseConfig(JSON.stringify({ maxConcurrent: 0, extensions: ["a"], timeout: 5, stallMinutes: 3 }), "f");
+  const { config, problems } = parseConfig(JSON.stringify({ maxConcurrent: 0, extensions: ["a"], timeout: 5, stallMinutes: 3, commandMinutes: 0 }), "f");
   assert.deepEqual(config, { ...DEFAULTS, extensions: ["a"], stallMinutes: 3 });
-  assert.deepEqual(problems, ['f: "maxConcurrent" must be a whole number from 1', 'f: unknown key "timeout"']);
+  assert.deepEqual(problems, ['f: "maxConcurrent" must be a whole number from 1', 'f: unknown key "timeout"', 'f: "commandMinutes" must be a positive number']);
   for (const [text, blocked] of [["{", true], ["[]", true], ['{"extensions":"none"}', true], ['{"maxDepth":0}', false]]) {
     const loaded = parseConfig(text, "f");
     assert.equal(loaded.problems.length, 1);
@@ -99,7 +99,7 @@ test("only a last message that stopped by itself and holds text is a success", (
 
 test("only the records a pass uses are parsed", () => {
   const yes = ['{"type":"agent_settled","aborted":false}', '{"id":"d1","type":"response","command":"prompt"', '{"type":"message_end","message":{"role":"assistant"', '{"type":"message_start","message":{"role":"user"', '{"type":"turn_start"}'];
-  const no = ['{"type":"message_update","usage"', '{"type":"message_end","message":{"role":"toolResult"', '{"type":"tool_execution_end"', '{"type":"agent_end"', "noise"];
+  const no = ['{"type":"message_update","usage"', '{"type":"message_end","message":{"role":"toolResult"', '{"type":"tool_execution_end"', '{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args"', '{"type":"agent_end"', "noise"];
   assert.deepEqual(yes.filter((l) => !wantsLine(l)), []);
   assert.deepEqual(no.filter(wantsLine), []);
 });

@@ -72,6 +72,11 @@ class Live {
   get answer() {
     return textOf(this.turns.at(-1)?.content);
   }
+  /** What a file in the working folder holds, or nothing where it is not there. */
+  file(name) {
+    const file = path.join(this.cwd, name);
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  }
   /** Each call of the session with its result. `asked` is the place of the call in the records. */
   calls(tool) {
     const results = new Map(this.records.filter((r) => r.type === "tool_execution_end").map((r) => [r.toolCallId, { ok: !r.isError, text: textOf(r.result?.content) }]));
@@ -122,6 +127,14 @@ const CASES = {
     s.say("Use one subagent for each of a.txt, b.txt and c.txt to count its lines. Then answer with one line `FILE: COUNT` for each, and a last line `sum: COUNT`.");
     await s.done();
     return { ...answered(s, 3), "in one message": new Set(s.kids.map((k) => k.call.asked)).size === 1, ...patient(s), "right answer": says(s, "a.txt", 17) && says(s, "b.txt", 41) && says(s, "c.txt", 63) && says(s, "sum", 121) };
+  },
+  async gather(s) {
+    s.say("Use one subagent for each of ./part-1.sh, ./part-2.sh, ./part-3.sh and ./part-4.sh, which runs it and reports the number that it prints. Write the four numbers and their sum into total.txt, then tell me the sum.");
+    await s.done();
+    const ends = s.kids.map((k) => k.end?.at ?? Infinity);
+    const acts = s.calls().filter((c) => ["write", "edit", "bash"].includes(c.tool)).map((c) => c.asked);
+    const between = s.records.filter((r, at) => at > Math.min(...ends) && at < Math.max(...ends) && r.type === "message_end" && r.message.role === "assistant").length;
+    return { ...answered(s, 4), "no turn on a part of the reports": between === 0, "no act ahead of the last report": acts.length > 0 && acts.every((at) => at > Math.max(...ends)), "the file has all of them": ["17", "41", "63", "88", "209"].every((n) => new RegExp(`\\b${n}\\b`).test(s.file("total.txt"))), ...patient(s), "right answer": /\b209\b/.test(s.answer) };
   },
   async inline(s) {
     s.say("How many lines does a.txt have?");
@@ -176,7 +189,7 @@ const CASES = {
   },
 };
 
-const FILES = { "a.txt": lines(17), "b.txt": lines(41), "c.txt": lines(63), "notes.txt": "Title: Tidal Locks\nAuthor: Ngozi Okafor\nYear: 1987\n", "build.sh": "#!/bin/sh\necho compiling\nsleep 25\necho wrote artifact-7731\n", "slow.sh": "#!/bin/sh\nsleep 15\necho ok\n" };
+const FILES = { "a.txt": lines(17), "b.txt": lines(41), "c.txt": lines(63), "notes.txt": "Title: Tidal Locks\nAuthor: Ngozi Okafor\nYear: 1987\n", "build.sh": "#!/bin/sh\necho compiling\nsleep 25\necho wrote artifact-7731\n", "slow.sh": "#!/bin/sh\nsleep 15\necho ok\n", ...Object.fromEntries([17, 41, 63, 88].map((n, i) => [`part-${i + 1}.sh`, `#!/bin/sh\nsleep ${6 + 6 * i}\necho ${n}\n`])) };
 
 const names = values.only?.split(",") ?? Object.keys(CASES);
 const models = values.models.split(",");

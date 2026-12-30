@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { Session, agent, alive, call, run, script, sleep, until } from "./support/session.mjs";
+import { Session, agent, alive, call, entry, pi, run, script, sleep, until } from "./support/session.mjs";
 
 await run("a wait wakes the session once with the output", {}, async (s) => {
   await s.prompt(call("wait_for", { command: "sleep 1; echo built", label: "the build" }), { text: "waiting" });
@@ -53,6 +54,66 @@ await run("a wait passes the guards of bash and can be cancelled", { extensions:
   s.fails(1, /24 days at most/);
 });
 
+/** A session whose temporary files lie in a folder of its own. */
+function apart(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "subagents-logs-")));
+  const tmp = path.join(dir, "tmp");
+  fs.mkdirSync(tmp);
+  const s = Session.start({ dir, env: { TMPDIR: tmp } });
+  t.after(() => s.child.kill("SIGKILL"));
+  /** Each file below that folder that pi or this package wrote. */
+  const logs = () => fs.readdirSync(tmp, { recursive: true }).filter((name) => name.endsWith(".log")).map((name) => path.join(tmp, name));
+  return { s, logs };
+}
+/** A log whose failure stands in line 420, with `width` signs in each line. */
+const log = (width) => `node -e 'for (let i = 1; i <= 600; i++) console.log(i === 420 ? "not ok 420 the one that failed" : ("ok " + i).padEnd(${width}, "."))'`;
+const named = (notice) => /characters left out; the whole output is in (\S+) \.\.\.\]/.exec(notice)?.[1];
+
+await test("a wait names a file with the whole output, for the user alone and until the session ends, or the one that pi has kept", { timeout: 90_000 }, async (t) => {
+  const { s, logs } = apart(t);
+  await s.prompt({ tools: [["short", log(33)], ["failed", `${log(33)}; exit 3`], ["long", log(200)], ["cut", `${log(200)}; sleep 60`, 0.05], ["edge", `node -e 'process.stdout.write("\\uFEFF" + "a".repeat(51200))'`], ["small", "seq 200"], ["blanks", `printf "  "; ${log(33)}; echo`]].map(([label, command, minutes]) => ({ name: "wait_for", arguments: { label, command, ...(minutes ? { minutes } : {}) } })) }, { text: "waiting" });
+  await until(() => s.notices().join("").match(/<\/wait>/g)?.length === 7, "each output");
+  const [short, failed, long, cut, edge, small, blanks] = ["short", "failed", "long", "cut", "edge", "small", "blanks"].map((label) => s.notices().join("\n").match(new RegExp(`<wait id="[^"]*" label="${label}">[^]*?</wait>`))[0]);
+  for (const text of [short, failed, long, cut]) assert.doesNotMatch(text, /not ok 420/);
+  for (const text of [short, failed, long, cut]) assert.match(fs.readFileSync(named(text), "utf8"), /^ok 1\.[^]*\nnot ok 420 the one that failed\n[^]*\nok 600\./);
+  assert.match(failed, /Command exited with code 3\n<\/wait>$/);
+  assert.match(fs.readFileSync(named(failed), "utf8"), /\nok 600\.+\n$/);
+  assert.match(fs.readFileSync(named(blanks), "utf8"), /^  ok 1\.[^]*\nok 600\.+\n\n$/, "as it was printed");
+  for (const file of [short, failed, blanks].map(named)) {
+    assert.match(path.basename(path.dirname(file)), /^subagents-/);
+    assert.deepEqual([file, path.dirname(file)].map((place) => fs.statSync(place).mode & 0o777), [0o600, 0o700]);
+  }
+  for (const file of [long, cut, edge].map(named)) assert.match(path.basename(file), /^pi-bash-[0-9a-f]+\.log$/);
+  assert.equal(named(small), undefined);
+  assert.equal(logs().length, 6, "no second file where pi has one");
+  s.fails(1, /Command exited with code 3/);
+  s.fails(1, /Command aborted/);
+  const own = path.dirname(named(short));
+  await s.stop({ keep: true });
+  assert.ok(!fs.existsSync(own));
+  fs.rmSync(s.dir, { recursive: true });
+});
+
+await test("equal output above pi's limit counts as equal, and a change that pi's cut hides counts as one", { timeout: 90_000 }, async (t) => {
+  const { s, logs } = apart(t);
+  const watch = (label, command, minutes) => ({ name: "wait_for", arguments: { label, command, every: 5, until: "change", minutes } });
+  await s.prompt({ tools: [watch("same", `${log(200)}; exit 1`, 0.23), watch("hidden", `cat first 2>/dev/null || echo zero; ${log(200)}; touch ran-1`, 1), watch("blank", "cat blank 2>/dev/null; echo x; touch ran-2", 1), watch("huge", `cat first 2>/dev/null || echo zero; node -e 'console.log("a".repeat(3000000))'; touch ran-3`, 1)] }, { text: "waiting" });
+  await until(() => [1, 2, 3].every((run) => fs.existsSync(path.join(s.cwd, `ran-${run}`))), "the first run of each");
+  fs.writeFileSync(path.join(s.cwd, "first"), "one!\n");
+  fs.writeFileSync(path.join(s.cwd, "blank"), " ");
+  await until(() => s.notices().join("").match(/<\/wait>/g)?.length === 4, "each end");
+  const [hidden, same, huge, blank] = ["hidden", "same", "huge", "blank"].map((label) => s.notices().join("\n").match(new RegExp(`<wait id="[^"]*" label="${label}">[^]*?</wait>`))[0]);
+  assert.match(hidden, /label="hidden">\nThe output changed at run 2:/);
+  assert.match(fs.readFileSync(named(hidden), "utf8"), /^one!\nok 1\./);
+  assert.match(same, /label="same">\nThe time limit of 0\.23 minute\(s\) passed first, after [23] run\(s\)\. Last output:/);
+  for (const text of [huge, blank]) assert.match(text, /The output changed at run 2:/);
+  assert.equal(fs.statSync(named(huge)).size, 3_000_006);
+  assert.deepEqual(logs().sort(), [hidden, same, huge].map(named).sort(), "each run took away the file of the one before");
+  s.fails(1, /Command exited with code 1/); // pi gives each run of a wait the same id
+  await s.idle();
+  await s.stop();
+});
+
 await run("a child that waits is not finished until it has been woken", {}, async (s) => {
   await s.prompt(agent(script(call("wait_for", { command: "sleep 2; echo ripe" }), { text: "not yet" }, { text: "picked" })), { text: "ok" });
   await until(() => s.notices().length === 1, "the result");
@@ -71,6 +132,51 @@ await run("a child may start a child; its result and cost come up; a third level
   const { data } = await s.rpc({ type: "get_session_stats" });
   assert.deepEqual([0, 1, 2].map((depth) => s.requests(depth).length), [3, 3, 1]);
   assert.ok(Math.abs(data.cost - 0.07) < 1e-9, `each of seven requests once: ${data.cost}`);
+  // The first line of each session file names the file of the session that started it.
+  const top = (await s.rpc({ type: "get_state" })).data.sessionFile;
+  const heads = new Map(s.files().map((file) => [file, JSON.parse(fs.readFileSync(file, "utf8").split("\n", 1)[0])]));
+  const below = (parent) => [...heads].filter(([, head]) => head.parentSession === parent).map(([file]) => file);
+  assert.equal(heads.size, 3);
+  assert.equal(heads.get(top).parentSession, undefined);
+  assert.equal(below(top).length, 1);
+  assert.equal(below(below(top)[0]).length, 1);
+});
+
+await run("a child in another folder names its parent with a relative session directory", {
+  args: ["--session-dir", "session logs"],
+  files: { "other/keep": "" },
+  roles: { bare: "---\ndescription: test role\ntools: bash\n---\n" },
+}, async (s) => {
+  await s.prompt(agent(script({ text: "received" }), { name: "kid", cwd: "other", subagent_type: "bare", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^]*received/);
+  const { sessionFile } = (await s.rpc({ type: "get_state" })).data;
+  const top = fs.realpathSync(path.resolve(s.cwd, sessionFile));
+  const file = fs.readdirSync(s.dir, { recursive: true }).find((name) => name.endsWith(`_${s.id("kid")}.jsonl`));
+  assert.ok(file);
+  const head = JSON.parse(fs.readFileSync(path.join(s.dir, file), "utf8").split("\n", 1)[0]);
+  assert.ok(typeof head.parentSession === "string" && path.isAbsolute(head.parentSession));
+  assert.equal(fs.realpathSync(head.parentSession), top);
+});
+
+await run("a command of a child can start an independent session with the same id", {
+  roles: { bare: "---\ndescription: test role\ntools: bash\n---\n" },
+  extensions: { "child-id.ts": `import { writeFileSync } from "node:fs";
+    export default (pi) => pi.on("tool_call", (e, ctx) => {
+      if (e.toolName === "bash") writeFileSync("child-id", ctx.sessionManager.getSessionId());
+    });` },
+}, async (s) => {
+  const q = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+  const provider = path.join(s.agentDir, "extensions", "scripted.ts");
+  const command = `${q(process.execPath)} ${q(pi)} --no-extensions -e ${q(entry)} -e ${q(provider)} --model scripted/claude-one --session-id "$(<child-id)" -p ${q(script({ text: "helper done" }))}`;
+  await s.prompt(agent(script(call("bash", { command }), { text: "child done" }), { name: "kid", subagent_type: "bare", run_in_background: false }), { text: "ok" });
+  await s.settled(1);
+  assert.match(s.results("Agent")[0].text, /state="done"[^]*child done/);
+  const dir = path.dirname((await s.rpc({ type: "get_state" })).data.sessionFile);
+  const suffix = `_${s.id("kid")}.jsonl`;
+  const files = fs.readdirSync(dir).filter((name) => name.endsWith(suffix));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, files[0]), "utf8").split("\n", 1)[0]).parentSession, undefined);
 });
 
 const fixed = "---\ndescription: fixed\nmodel: gpt-one\nthinking: low\ntools: bash\n---\nWork.";
@@ -212,11 +318,13 @@ await run("a message does not go to a child that does not say which model it run
   s.fails(1, /^Nothing was sent/);
 });
 
-await run("a session that a command of such a child starts keeps to its own list", { settings: { enabledModels: ["scripted/claude-one"] }, env: { PI_SUBAGENTS_NEAR: "0123456789abcdef" } }, async (s) => {
+await run("a session that a command of such a child starts keeps to its own list and has no parent", { settings: { enabledModels: ["scripted/claude-one"] }, env: { PI_SUBAGENTS_NEAR: "0123456789abcdef", PI_SUBAGENTS_PARENT_FILE: "0123456789abcdef /above.jsonl" } }, async (s) => {
   await s.prompt(agent("a brief", { model: "claude-two" }), { text: "ok" });
   await until(() => s.results("Agent").length === 1, "the answer to the call");
   assert.match(s.results("Agent")[0].text, /"claude-two" is unavailable here/);
   s.fails(1, /"claude-two" is unavailable here/);
+  const { sessionFile } = (await s.rpc({ type: "get_state" })).data;
+  assert.equal(JSON.parse(fs.readFileSync(sessionFile, "utf8").split("\n", 1)[0]).parentSession, undefined);
 });
 
 await run("a child of a session whose list the user emptied keeps its own children at that session's provider", { settings: { enabledModels: ["scripted/*", "second/*"] }, env: { SCRIPT_SECOND: "1" }, extensions: { "keep.ts": KEEP }, roles: { boss: "---\ndescription: delegates\ntools: bash, Agent\n---\nDelegate." } }, async (s) => {
