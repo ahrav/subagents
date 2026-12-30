@@ -182,6 +182,9 @@ here.
 - When a child has been in one command for 30 minutes, your session hears of it once, and the command goes on. A foreground call
   and a `get_subagent_result` with `wait` end early for that, and the results come later as messages. The session can then
   send the child a message with `mode: now`, or stop it.
+- A result of `wait_for` holds up to 4,000 characters of the output. Where it leaves something out, it names a file with all of
+  it. Only you can read that file, and it goes when the session ends. Where pi has kept the output itself, above 50 KB or 2,000
+  lines, the result names pi's file.
 - A child keeps what `--no-extensions`, `--no-context-files`, `--no-skills`, `--no-mcp` and `--exclude-tools` took from
   your session. `--tools` names what your session calls itself; a child has the tools of its role.
 - In a program that runs pi inside, no child starts until `extensions` in the settings lists what it may load, since pi

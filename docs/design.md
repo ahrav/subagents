@@ -137,6 +137,13 @@ The design follows a review of how subagent tools were used across a large set o
     Nothing reaches a session in the middle of a step, so each foreground call and each
     wait of the session ends early for the word, and the results that it waited for
     arrive as messages. A wait that begins later in the same step ends after a second.
+33. Where a result of `wait_for` leaves something out, it names a file with the whole
+    output. That is pi's own file where pi has kept one. Otherwise it is one that only
+    the user can read, in a folder that goes with the session. A run that nobody hears of
+    leaves no file of pi behind.
+34. Two outputs of `until: change` are equal when their whole content and their exit code
+    are. The name of pi's file does not count, and a change that pi's cut hides does.
+    Where pi could keep no more than a part, the wait ends and says so.
 
 ## Plan
 

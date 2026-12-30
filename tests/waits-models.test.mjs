@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { Session, agent, alive, call, entry, pi, run, script, sleep, until } from "./support/session.mjs";
@@ -51,6 +52,66 @@ await run("a wait passes the guards of bash and can be cancelled", { extensions:
   s.fails(2, /^guard says no/);
   s.fails(1, /^Command aborted/);
   s.fails(1, /24 days at most/);
+});
+
+/** A session whose temporary files lie in a folder of its own. */
+function apart(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "subagents-logs-")));
+  const tmp = path.join(dir, "tmp");
+  fs.mkdirSync(tmp);
+  const s = Session.start({ dir, env: { TMPDIR: tmp } });
+  t.after(() => s.child.kill("SIGKILL"));
+  /** Each file below that folder that pi or this package wrote. */
+  const logs = () => fs.readdirSync(tmp, { recursive: true }).filter((name) => name.endsWith(".log")).map((name) => path.join(tmp, name));
+  return { s, logs };
+}
+/** A log whose failure stands in line 420, with `width` signs in each line. */
+const log = (width) => `node -e 'for (let i = 1; i <= 600; i++) console.log(i === 420 ? "not ok 420 the one that failed" : ("ok " + i).padEnd(${width}, "."))'`;
+const named = (notice) => /characters left out; the whole output is in (\S+) \.\.\.\]/.exec(notice)?.[1];
+
+await test("a wait names a file with the whole output, for the user alone and until the session ends, or the one that pi has kept", { timeout: 90_000 }, async (t) => {
+  const { s, logs } = apart(t);
+  await s.prompt({ tools: [["short", log(33)], ["failed", `${log(33)}; exit 3`], ["long", log(200)], ["cut", `${log(200)}; sleep 60`, 0.05], ["edge", `node -e 'process.stdout.write("\\uFEFF" + "a".repeat(51200))'`], ["small", "seq 200"], ["blanks", `printf "  "; ${log(33)}; echo`]].map(([label, command, minutes]) => ({ name: "wait_for", arguments: { label, command, ...(minutes ? { minutes } : {}) } })) }, { text: "waiting" });
+  await until(() => s.notices().join("").match(/<\/wait>/g)?.length === 7, "each output");
+  const [short, failed, long, cut, edge, small, blanks] = ["short", "failed", "long", "cut", "edge", "small", "blanks"].map((label) => s.notices().join("\n").match(new RegExp(`<wait id="[^"]*" label="${label}">[^]*?</wait>`))[0]);
+  for (const text of [short, failed, long, cut]) assert.doesNotMatch(text, /not ok 420/);
+  for (const text of [short, failed, long, cut]) assert.match(fs.readFileSync(named(text), "utf8"), /^ok 1\.[^]*\nnot ok 420 the one that failed\n[^]*\nok 600\./);
+  assert.match(failed, /Command exited with code 3\n<\/wait>$/);
+  assert.match(fs.readFileSync(named(failed), "utf8"), /\nok 600\.+\n$/);
+  assert.match(fs.readFileSync(named(blanks), "utf8"), /^  ok 1\.[^]*\nok 600\.+\n\n$/, "as it was printed");
+  for (const file of [short, failed, blanks].map(named)) {
+    assert.match(path.basename(path.dirname(file)), /^subagents-/);
+    assert.deepEqual([file, path.dirname(file)].map((place) => fs.statSync(place).mode & 0o777), [0o600, 0o700]);
+  }
+  for (const file of [long, cut, edge].map(named)) assert.match(path.basename(file), /^pi-bash-[0-9a-f]+\.log$/);
+  assert.equal(named(small), undefined);
+  assert.equal(logs().length, 6, "no second file where pi has one");
+  s.fails(1, /Command exited with code 3/);
+  s.fails(1, /Command aborted/);
+  const own = path.dirname(named(short));
+  await s.stop({ keep: true });
+  assert.ok(!fs.existsSync(own));
+  fs.rmSync(s.dir, { recursive: true });
+});
+
+await test("equal output above pi's limit counts as equal, and a change that pi's cut hides counts as one", { timeout: 90_000 }, async (t) => {
+  const { s, logs } = apart(t);
+  const watch = (label, command, minutes) => ({ name: "wait_for", arguments: { label, command, every: 5, until: "change", minutes } });
+  await s.prompt({ tools: [watch("same", `${log(200)}; exit 1`, 0.23), watch("hidden", `cat first 2>/dev/null || echo zero; ${log(200)}; touch ran-1`, 1), watch("blank", "cat blank 2>/dev/null; echo x; touch ran-2", 1), watch("huge", `cat first 2>/dev/null || echo zero; node -e 'console.log("a".repeat(3000000))'; touch ran-3`, 1)] }, { text: "waiting" });
+  await until(() => [1, 2, 3].every((run) => fs.existsSync(path.join(s.cwd, `ran-${run}`))), "the first run of each");
+  fs.writeFileSync(path.join(s.cwd, "first"), "one!\n");
+  fs.writeFileSync(path.join(s.cwd, "blank"), " ");
+  await until(() => s.notices().join("").match(/<\/wait>/g)?.length === 4, "each end");
+  const [hidden, same, huge, blank] = ["hidden", "same", "huge", "blank"].map((label) => s.notices().join("\n").match(new RegExp(`<wait id="[^"]*" label="${label}">[^]*?</wait>`))[0]);
+  assert.match(hidden, /label="hidden">\nThe output changed at run 2:/);
+  assert.match(fs.readFileSync(named(hidden), "utf8"), /^one!\nok 1\./);
+  assert.match(same, /label="same">\nThe time limit of 0\.23 minute\(s\) passed first, after [23] run\(s\)\. Last output:/);
+  for (const text of [huge, blank]) assert.match(text, /The output changed at run 2:/);
+  assert.equal(fs.statSync(named(huge)).size, 3_000_006);
+  assert.deepEqual(logs().sort(), [hidden, same, huge].map(named).sort(), "each run took away the file of the one before");
+  s.fails(1, /Command exited with code 1/); // pi gives each run of a wait the same id
+  await s.idle();
+  await s.stop();
 });
 
 await run("a child that waits is not finished until it has been woken", {}, async (s) => {

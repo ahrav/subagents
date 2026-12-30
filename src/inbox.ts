@@ -15,7 +15,8 @@ export interface Notice {
 
 const BATCH_MS = 100;
 const ITEM_CHARS = 10_000;
-const LEAST_CHARS = 1_000;
+/** The least that a notice gets, however many come together. */
+export const LEAST_CHARS = 1_000;
 
 /** Splits a quarter of the free context, at most ten thousand characters each, among `count` notices. */
 export function shareOf(count: number, usage: { tokens: number | null; contextWindow: number } | undefined): number {

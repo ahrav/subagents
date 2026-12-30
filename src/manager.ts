@@ -212,7 +212,6 @@ export class Manager {
   /** What a child that ended during a reload still has to write to the session. */
   private owed: Array<(pi: ExtensionAPI) => void> = [];
   private ctx: ExtensionContext | undefined;
-  /** Where children keep their sessions while the main session keeps none. */
   private scratch: string | undefined;
 
   constructor(agentDir: string) {
@@ -275,6 +274,11 @@ export class Manager {
       // Its last words are in its session file.
       delete child.text;
     }
+  }
+
+  /** A folder that only the user can read and that goes when the session ends. It holds whole outputs of commands, and the sessions of children while the main session keeps none. */
+  folder(): string {
+    return (this.scratch ??= fs.mkdtempSync(path.join(os.tmpdir(), "subagents-")));
   }
 
   roles(): Roles {
@@ -395,7 +399,7 @@ export class Manager {
     const { missing } = planTools(role, pi);
     if (missing.length) notes.push(`This session lacks ${missing.join(", ")}, so it runs without.`);
     if (role.lists) notes.push(`The role's list of extensions has no effect here. What a subagent loads stands under extensions in subagents.json.`);
-    const dir = ctx.sessionManager.getSessionFile() ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : (this.scratch ??= fs.mkdtempSync(path.join(os.tmpdir(), "subagents-")));
+    const dir = ctx.sessionManager.getSessionFile() ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : this.folder();
     const taken = (id: string): boolean => this.children.has(id) || this.byName.has(id) || names.includes(id);
     const children = choices.map(({ model, effort, named }, i): Child => {
       return {

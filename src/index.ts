@@ -12,7 +12,7 @@ import { Waits } from "./waits.ts";
 import { guardWrites } from "./writes.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
-const PARKED_VERSION = 3;
+const PARKED_VERSION = 4;
 const PARKED = Symbol.for("subagents.parked");
 const LOADED = Symbol.for("subagents.loaded");
 
@@ -235,7 +235,7 @@ export default function subagents(pi: ExtensionAPI): void {
     reported = count;
     ui?.setStatus(REPORT_KEY, JSON.stringify({ type: "pending", count }));
   };
-  waits = new Waits(manager.inbox, show);
+  waits = new Waits(manager.inbox, () => manager.folder(), show);
 
   const awaited: Child[] = [];
   const attend = async (children: Child[], signal: AbortSignal | undefined): Promise<boolean> => {
