@@ -88,6 +88,17 @@ await run("a foreground call returns the result and sends no notice", {}, async 
   assert.equal(s.notices().length, 0);
 });
 
+await run("foreground calls of one message run side by side and come back in one step", {}, async (s) => {
+  // Each child waits for the other three, so one after the other they would never end.
+  const meet = call("bash", { command: "mkdir ../met 2>/dev/null; touch ../met/$$; until [ $(ls ../met | wc -l) = 4 ]; do sleep 0.1; done" });
+  const one = (i) => agent(script(meet, { text: `report ${i}`, delayMs: 200 * i }), { name: `part-${i}`, run_in_background: false }).tools[0];
+  await s.prompt({ tools: [3, 1, 4, 2].map(one) }, { text: "ok" });
+  await s.settled(1);
+  assert.deepEqual(s.results("Agent").map((r) => r.text.match(/report \d/)[0]).sort(), ["report 1", "report 2", "report 3", "report 4"]);
+  assert.equal(s.requests(0).length, 2, "the step that starts them, and one with all of their results");
+  assert.equal(s.notices().length, 0);
+});
+
 await run("one failing child leaves its siblings running, and a failure keeps the partial text", {}, async (s) => {
   s.lost = ["bad 1", "mute 1"];
   const launch = (name, prompt) => ({ name: "Agent", arguments: { description: "x", name, prompt } });

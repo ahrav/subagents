@@ -158,6 +158,9 @@ The design follows a review of how subagent tools were used across a large set o
     date once a `write` or an `edit` was through after it began. A command that can have
     changed a file makes it perhaps out of date. The receipt names what came after it.
     A receipt stands behind the answer of its own pass alone, also in a fork.
+37. Foreground calls of one message run side by side, and the model takes its next step
+    with the results of all of them. The text of `Agent` rests on this where it tells the
+    model to collect the reports that belong together.
 
 ## Plan
 

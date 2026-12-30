@@ -179,6 +179,8 @@ here.
 - A result arrives at the end of the current tool step, before the session settles, or at once when it is idle. Results
   that are ready together arrive together. After Escape they wait for your next message. A result that is on its way still
   arrives when a message starts the child's next pass.
+- The text of `Agent` asks your model to collect all reports that belong together before it acts on any. Foreground calls of
+  one message run side by side, and the model has all their results at its next step.
 - When a child has been in one command for 30 minutes, your session hears of it once, and the command goes on. A foreground call
   and a `get_subagent_result` with `wait` end early for that, and the results come later as messages. The session can then
   send the child a message with `mode: now`, or stop it.
