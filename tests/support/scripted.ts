@@ -1,6 +1,7 @@
 // The provider `scripted` answers from a script inside the conversation. The last user or custom message that holds
 // `SCRIPT:<json>` sets the steps, and the count of assistant messages after it picks the step. Past the last step it says "DONE".
-// A step is { text?, tools?: [{ name, arguments }], delayMs?, error?, times?, stop?, hang? }. `times` limits `error` to the first requests of the process.
+// A step is { text?, tools?: [{ name, arguments }], delayMs?, until?, error?, times?, stop?, hang? }. `times` limits `error` to the first requests of the process.
+// `until` names a file that the answer waits for.
 // Each request is appended to SCRIPT_LOG, with what the conversation so far has of failed calls (`errors`), of calls without a result (`missing`) and of
 // lines on a child's extensions and process (`faults`). SCRIPT_LOG.nested has the failed calls that tools made. With SCRIPT_SECOND a provider `second` answers in the same way.
 import * as fs from "node:fs";
@@ -86,7 +87,8 @@ export default function (pi: any) {
       };
       if (step.hang) options?.signal?.addEventListener("abort", () => fail("aborted"));
       else {
-        const timer = setTimeout(run, step.delayMs ?? 1);
+        const ready = (): void => (step.until && !fs.existsSync(step.until) ? void (timer = setTimeout(ready, 20)) : run());
+        let timer = setTimeout(ready, step.delayMs ?? 1);
         options?.signal?.addEventListener("abort", () => (clearTimeout(timer), fail("aborted")), { once: true });
       }
       return stream;

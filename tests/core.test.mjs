@@ -236,8 +236,8 @@ await run("after an abort, results wait for the user's next message", {}, async 
   await s.rpc({ type: "abort" });
   s.broken = ["aborted"];
   await s.settled(1);
-  await sleep(2500);
-  assert.equal(s.requests(1).length, 1);
+  await until(() => s.requests(1).length === 1 && !alive(s.requests(1)[0].pid), "the end of the child");
+  await sleep(500);
   assert.deepEqual([s.requests(0).length, s.notices().length], [2, 0], "nothing woke the session");
   await s.prompt({ text: "back" });
   await s.settled(2);
@@ -314,7 +314,10 @@ await run("messages to a child that is just ending go one behind the other into 
 });
 
 await run("a result that the session has not had yet arrives behind a message that starts the next pass", {}, async (s) => {
-  await s.prompt(agent(script({ text: "the report" }), { name: "kid" }), { delayMs: 2500, tools: [{ name: "steer_subagent", arguments: { agent_id: "kid", message: script({ text: "a second word", delayMs: 500 }) } }] }, { text: "ok" });
+  await s.prompt(agent(script({ text: "the report" }), { name: "kid" }), { until: "go", tools: [{ name: "steer_subagent", arguments: { agent_id: "kid", message: script({ text: "a second word", delayMs: 500 }) } }] }, { text: "ok" });
+  await until(() => s.requests(1).length === 1 && !alive(s.requests(1)[0].pid), "the end of the first pass");
+  await sleep(500);
+  fs.writeFileSync(path.join(s.cwd, "go"), "");
   await until(() => /a second word/.test(s.notices().join("\n")), "the second result");
   assert.match(s.results("steer_subagent")[0].text, /had finished/);
   assert.equal(s.notices().join("\n").match(/name="kid" state="done"[^>]*>\n(the report|a second word)\n/g).length, 2);
