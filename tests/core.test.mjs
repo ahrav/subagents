@@ -438,3 +438,28 @@ await run("a print run stays until its children are through", {}, async (s) => {
   assert.match(out.stdout, /final words/, out.stderr);
   assert.match(s.requests(0).at(-1).last, /state="done"[^]*child done/);
 });
+
+/** An extension that goes on once behind a failed answer, as one that changes the model does. */
+const AGAIN = `export default function (pi) {
+  let tried = false;
+  pi.on("agent_before_settle", (event) => {
+    if (tried || event.outcome !== "error") return;
+    tried = true;
+    return { continue: true, entries: [...event.entries, { type: "custom_message", customType: "again", content: "try again", display: false }] };
+  });
+}`;
+const waiting = (label, seconds) => ({ name: "wait_for", arguments: { command: `sleep ${seconds}`, label } });
+for (const [what, work] of [
+  ["two waits", { tools: [waiting("build", 12), waiting("tests", 14)] }],
+  ["a child at work", agent(script({ text: "child done", delayMs: 12_000 }))],
+]) {
+  await run(`another extension's next try goes out at once beside ${what} in a print run`, { files: { "again.ts": AGAIN } }, async (s) => {
+    // The first call and three tries of pi's own end in the error, and the other extension's try is the fifth.
+    const steps = script(work, { error: "503 service unavailable", times: 4, text: "tried again" }, ...Array(4).fill({ text: "final words" }));
+    const out = spawnSync(process.execPath, [pi, "-p", "-e", "again.ts", "-e", entry, "--model", "scripted/claude-one", steps], { cwd: s.cwd, encoding: "utf8", timeout: 40_000, env: s.env });
+    assert.deepEqual([out.status, out.signal, out.error], [0, null, undefined], out.stderr);
+    const sent = s.requests(0);
+    assert.ok(sent[5].at - sent[4].at < 6000, `the next try came ${sent[5].at - sent[4].at} ms behind the failed one`);
+    assert.match(out.stdout, /final words/, out.stderr);
+  });
+}
