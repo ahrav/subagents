@@ -7,9 +7,11 @@ import { Session, agent, call, run, script, sleep, until } from "./support/sessi
 const PARTNER = (dir) => `import * as fs from "node:fs";
 export default (pi) => {
   if (process.env.PI_SUBAGENTS_DEPTH) return;
+  let started = false;
+  pi.on("session_start", () => void (started = true));
   pi.events.on("subagents:roles", (dirs) => {
     dirs.push(${JSON.stringify(dir)});
-    fs.appendFileSync(process.env.SCRIPT_LOG + ".lookups", [Date.now(), dirs.ctx?.sessionManager.getSessionId(), dirs.ctx?.isProjectTrusted()].join(" ") + "\\n");
+    fs.appendFileSync(process.env.SCRIPT_LOG + ".lookups", JSON.stringify({ at: Date.now(), started, id: dirs.ctx?.sessionManager.getSessionId(), all: Object.values(dirs) }) + "\\n");
   });
   pi.events.on("subagents:ended", (ended) => fs.appendFileSync(process.env.SCRIPT_LOG + ".ended", JSON.stringify(ended) + "\\n"));
   for (const name of ["begun", "told"]) pi.events.on("subagents:" + name, (event) => {
@@ -51,9 +53,9 @@ test("another extension brings a role and hears of every end, also of one during
     const [gone, back] = [".gone", ".back"].map((name) => Number(fs.readFileSync(s.log + name, "utf8")));
     assert.equal(state, "done");
     assert.ok(gone < endedAt && endedAt < back, `the end at ${endedAt} falls into the reload from ${gone} to ${back}`);
-    const lookups = fs.readFileSync(`${s.log}.lookups`, "utf8").trim().split("\n").map((l) => l.split(" "));
-    assert.deepEqual([...new Set(lookups.map(([, id]) => id))], [sessionId], "each lookup names the session that asks");
-    assert.ok(lookups.some(([at]) => Number(at) < gone) && lookups.some(([at]) => Number(at) > gone), "ahead of the reload and behind it");
+    const lookups = fs.readFileSync(`${s.log}.lookups`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    for (const { id, all } of lookups) assert.deepEqual([id, all], [sessionId, [roles]], "each lookup names the session that asks, and holds directories alone");
+    for (const part of [lookups.filter((l) => l.at < gone), lookups.filter((l) => l.at > gone)]) assert.equal(part[0]?.started, false, "the first one comes ahead of the listener's own start");
     await s.stop();
   } finally {
     s.child.kill("SIGKILL");

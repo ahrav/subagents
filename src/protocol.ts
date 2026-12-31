@@ -24,8 +24,9 @@ export const TOLD_EVENT = "subagents:told";
 export const ENDED_EVENT = "subagents:ended";
 
 /**
- * The directories with role files of other packages. `ctx` is the context of the session that looks a role up. The first lookups of a session come in this
- * package's own `session_start`, where a pass that waited over a reload can start, so a listener that loads behind this package has no context of its own yet.
+ * The directories with role files of other packages. `ctx` is the context of the session that looks a role up, for the time of the event. The first event of a
+ * session comes in this package's own `session_start`, where a pass that waited over a reload can start, so a listener that loads behind this package has no
+ * context of its own yet.
  */
 export type RoleDirs = string[] & { readonly ctx?: ExtensionContext };
 

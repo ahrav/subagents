@@ -213,6 +213,8 @@ export default function subagents(pi: ExtensionAPI): void {
   const kept = parked?.version === PARKED_VERSION ? parked.manager : undefined;
   if (kept) slots[PARKED] = undefined;
   const manager = kept ?? new Manager(getAgentDir());
+  // A parked manager has the methods of the version that made it, and other packages rely on what the event of this version carries.
+  if (kept) manager.roles = Manager.prototype.roles;
   let ui: ExtensionContext["ui"] | undefined;
   let reported = 0;
   let shown: string | undefined;

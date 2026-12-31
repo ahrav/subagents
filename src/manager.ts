@@ -355,7 +355,8 @@ export class Manager {
 
   roles(): Roles {
     const { ctx } = this;
-    const dirs: RoleDirs = Object.assign([], { ctx });
+    // A listener that walks the array meets directories alone.
+    const dirs: RoleDirs = Object.defineProperty([], "ctx", { value: ctx });
     this.pi?.events.emit(ROLES_EVENT, dirs);
     return loadRoles(this.agentDir, ctx?.cwd ?? process.cwd(), ctx?.isProjectTrusted() ?? false, dirs);
   }

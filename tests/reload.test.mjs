@@ -11,6 +11,7 @@ const PARKED = Symbol.for("subagents.parked");
 /** A session with this package loaded. `start` loads it, as pi does at the start and at a reload. */
 const session = (cwd, id) => {
   const got = [];
+  const lookups = [];
   let handlers;
   let tools;
   const ctx = {
@@ -22,7 +23,7 @@ const session = (cwd, id) => {
   const start = (reason) => {
     handlers = new Map();
     tools = new Map();
-    subagents({ events: { emit() {}, on() {} }, on: (name, handler) => handlers.set(name, handler), registerTool: (tool) => tools.set(tool.name, tool), registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage: (message) => got.push(message) });
+    subagents({ events: { emit: (name, event) => void (name === "subagents:roles" && lookups.push(event.ctx)), on() {} }, on: (name, handler) => handlers.set(name, handler), registerTool: (tool) => tools.set(tool.name, tool), registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {}, sendMessage: (message) => got.push(message) });
     return emit("session_start", { reason });
   };
   const wait = (label) => tools.get("wait_for").execute("w", { command: "true", label }, undefined, undefined, ctx);
@@ -30,7 +31,7 @@ const session = (cwd, id) => {
     const next = await emit("before_agent_start", { messageType: "user" });
     return [...got, next?.message].filter(Boolean).map((m) => m.content).join("\n");
   };
-  return { emit, start, wait, told };
+  return { ctx, lookups, emit, start, wait, told };
 };
 
 const inFolder = (name, body) => test(name, async () => {
@@ -70,4 +71,18 @@ inFolder("a reload of another session takes nothing that this one parked", async
   a.start("reload");
   assert.match(await a.told(), /the wait of a/);
   for (const one of [a, b]) await one.emit("session_shutdown", { reason: "quit" });
+});
+
+inFolder("a manager that an older version parked names the session in its lookups of roles", async (cwd) => {
+  const a = session(cwd, "a");
+  a.start("startup");
+  await a.emit("session_shutdown", { reason: "reload" });
+  const { manager } = globalThis[PARKED];
+  // The older version sent an array without the session.
+  const older = { roles() { this.pi?.events.emit("subagents:roles", []); return { roles: new Map(), refused: [], problems: [] }; } };
+  Object.setPrototypeOf(manager, Object.setPrototypeOf(older, Object.getPrototypeOf(manager)));
+  a.lookups.length = 0;
+  a.start("reload");
+  assert.ok(a.lookups.length > 0 && a.lookups.every((ctx) => ctx === a.ctx));
+  await a.emit("session_shutdown", { reason: "quit" });
 });

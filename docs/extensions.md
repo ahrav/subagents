@@ -2,8 +2,9 @@
 
 An extension can meet this one on `pi.events`:
 
-- `subagents:roles` carries an array each time a role is looked up. Push the path of a directory with role files into it. Its
-  property `ctx` is the context of the session that asks, also ahead of your own `session_start`.
+- `subagents:roles` carries an array each time a session looks a role up. Push the path of a directory with role files into it.
+  Its property `ctx` is the context of that session. The first event can come ahead of your own `session_start`. Read `ctx`
+  while the event runs, since pi ends a context at a reload.
 - `subagents:begun` comes each time a pass is put in line, ahead of its start and of the tool's result: id, name, role,
   label, model, effort, working directory, the folder of its session, `pass`, `task` with the whole text so far, and `call`, the
   id of the tool call. A message that joins the text in line comes with `became: brief`. Where the user started it there is no `call`.
