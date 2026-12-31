@@ -21,7 +21,8 @@ runs on your session's model and the answer to the call says so.
 
 A second family can catch what the first one misses.
 
-- `against: "<name>"` starts a child on another family than the one it checks, unless the call names a model.
+- `against: "<name>"` starts a child on another family than the one it checks, unless the call names a model. Behind a
+  child that was stopped it stays outside of each family that worked for that child.
 - `pair: true` runs one brief on two families that do not see each other. Both answers arrive together.
 - `resume` with `against` hands a finished child the other's answer, for one round of challenge.
 

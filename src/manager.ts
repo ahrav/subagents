@@ -211,6 +211,12 @@ interface Choice {
 
 const familyOfRef = (ref: string): string => familyOf({ id: ref.slice(ref.indexOf("/") + 1) });
 
+/**
+ * The family of the model that gave the child's answer. One that was stopped has none, and its session file can hold a pass of another branch, so for that
+ * child each family that answered counts.
+ */
+const familiesOf = (child: Child): string[] => [ranOn(child).model, ...(child.state === "stopped" ? Object.keys(child.by ?? {}) : [])].map(familyOfRef);
+
 /** Keeps the head and the tail of a long answer and says where the whole of it is. */
 export function shorten(text: string, chars: number, where: string): string {
   if (text.length <= chars) return text;
@@ -444,7 +450,7 @@ export class Manager {
     const cwd = path.resolve(ctx.cwd, request.cwd ?? ".");
     if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`cwd ${cwd} is not a directory.`);
     const author = request.against ? this.find(request.against) : undefined;
-    const avoid = new Set(author ? [familyOfRef(ranOn(author).model)] : []);
+    const avoid = new Set(author ? familiesOf(author) : []);
     const first = this.choose(request, role, ctx, avoid);
     const choices = [first];
     if (request.pair) {
@@ -952,7 +958,7 @@ export class Manager {
     child.text = outcome.text;
     child.endedAt = at;
     child.turns = pass?.spent.turns ?? turns;
-    const ran = pass ? actual(child, pass) : child;
+    const ran = pass ? actual(child, pass) : ranOn(child);
     if (pass) {
       if (outcome.stop !== undefined) child.stop = outcome.stop;
       else {
@@ -987,7 +993,7 @@ export class Manager {
       cwd: child.cwd,
       pass: child.passes,
       durationMs: child.endedAt - child.startedAt,
-      turns: pass?.spent.turns ?? 0,
+      turns: child.turns,
       cost: pass?.spent.usage.cost.total ?? 0,
       ...(sessionFile === undefined ? {} : { sessionFile }),
     };
