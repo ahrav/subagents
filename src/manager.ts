@@ -10,7 +10,7 @@ import { JsonlReader } from "./jsonl.ts";
 import { type Launch, type Outcome, Pass, type Place, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
-import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, parseModelRequest, refOf } from "./models.ts";
+import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, ladderOrder, orderApart, parseModelRequest, refOf } from "./models.ts";
 import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
@@ -62,6 +62,10 @@ export interface Saved {
   part?: [from: number, to?: number];
   /** The id of the child that works on the same brief on another model family. */
   twin?: string;
+  /** The model families that this child was started to stay outside of: the author's, or that of its twin. */
+  apart?: string[];
+  /** How many whole answers each model gave, over all passes. */
+  by?: Record<string, number>;
 }
 
 export interface Child extends Saved {
@@ -104,8 +108,8 @@ export interface Launched {
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, turns, receipt, part, twin } = c;
-  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(turns === undefined ? {} : { turns }), ...(receipt === undefined ? {} : { receipt }), ...(part === undefined ? {} : { part }), ...(twin === undefined ? {} : { twin }) };
+  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, turns, receipt, part, twin, apart, by } = c;
+  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(turns === undefined ? {} : { turns }), ...(receipt === undefined ? {} : { receipt }), ...(part === undefined ? {} : { part }), ...(twin === undefined ? {} : { twin }), ...(apart === undefined ? {} : { apart }), ...(by === undefined ? {} : { by }) };
 };
 
 /**
@@ -137,8 +141,8 @@ class StoppedBrief extends Error {
   }
 }
 
-/** Hands on each record of a session file whose first bytes `wants` accepts, and holds one piece of the file at a time. A file that is gone and a line that broke off give none. Any other fault is thrown. */
-function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord: (record: T) => void): void {
+/** Hands on each record of a session file from the byte `from` on whose first bytes `wants` accepts, and holds one piece of the file at a time. A file that is gone and a line that broke off give none. Any other fault is thrown. */
+function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord: (record: T) => void, from = 0): void {
   let fd: number | undefined;
   try {
     fd = fs.openSync(file, "r");
@@ -151,10 +155,11 @@ function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord
       }
       onRecord(record);
     });
-    for (;;) {
+    for (let at = from; ; ) {
       const chunk = Buffer.allocUnsafe(1 << 20);
-      const length = fs.readSync(fd, chunk);
+      const length = fs.readSync(fd, chunk, 0, chunk.length, at);
       if (length === 0) break;
+      at += length;
       reader.push(chunk.subarray(0, length));
     }
     reader.push(Buffer.from("\n"));
@@ -165,9 +170,19 @@ function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord
   }
 }
 
+/** Whether a line of a session file is an answer of the model, by its first bytes. */
+const isAnswer = (head: string): boolean => head.startsWith('{"type":"message"') && head.includes('"role":"assistant"');
+
 const actual = (child: Child, pass: Pass): { model: string; effort: string } => ({ model: pass.progress.model ?? child.model, effort: pass.progress.effort ?? child.effort });
 
 const active = (c: Saved): boolean => c.state === "queued" || c.state === "running";
+
+/** The sums of two counts by name. */
+const joined = (one: Record<string, number> = {}, two: Record<string, number> = {}): Record<string, number> => {
+  const sums = { ...one };
+  for (const [name, n] of Object.entries(two)) sums[name] = (sums[name] ?? 0) + n;
+  return sums;
+};
 
 const receiptOf = (child: Child): string => (child.receipt === undefined ? "" : tag("receipt", {}, child.receipt));
 
@@ -182,7 +197,12 @@ interface SessionRecord {
   data?: unknown;
 }
 
+/** The order in which extensions of the owner's login move a session behind a fault or a stop: words `provider/id`, most preferred first. */
+const ORDER_ENV = "FILTER_RECOVERY_ORDER";
+
 interface Choice {
+  /** The families that the choice was to stay outside of, without that of the model where the call or a lack of others took it from there. */
+  apart: string[];
   model: AnyModel;
   effort: Effort;
   notes: string[];
@@ -285,10 +305,41 @@ export class Manager {
       const stop = this.stopOf(child);
       if (stop !== undefined) child.stop = stop;
       const file = this.file(child);
-      this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt, reason !== "fork");
+      const turns = this.countCut(child);
+      this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt, reason !== "fork", turns);
       // Its last words are in its session file.
       delete child.text;
     }
+  }
+
+  /**
+   * Takes from the session file of a child which models gave the answers of its last pass, since the process that counted them is gone, and gives their number.
+   * A later pass that another branch started stands in the same file and counts with it: a check is then rather called mixed than whole.
+   */
+  private countCut(child: Child): number {
+    const file = this.file(child);
+    // One that stood in line has begun no pass since the part that its record names.
+    if (!file || child.state !== "running") return 0;
+    const by: Record<string, number> = {};
+    let turns = 0;
+    try {
+      readRecords<{ message: AnswerEnd & { provider?: string; model?: string; thinkingLevel?: string } }>(
+        file,
+        isAnswer,
+        ({ message: { provider, model, thinkingLevel, stopReason } }) => {
+          turns += 1;
+          if (!provider || !model) return;
+          const ref = `${provider}/${model}`;
+          child.ran = { model: ref, effort: thinkingLevel ?? child.effort };
+          if (stopReason !== "error" && stopReason !== "aborted") by[ref] = (by[ref] ?? 0) + 1;
+        },
+        child.part?.[0],
+      );
+    } catch (error) {
+      if (child.apart) child.faults = `Which models gave its answers is not known, since ${(error as Error).message}.`;
+    }
+    child.by = joined(child.by, by);
+    return turns;
   }
 
   /** A folder that only the user can read and that goes when the session ends. It holds whole outputs of commands, and the sessions of children while the main session keeps none. */
@@ -326,10 +377,9 @@ export class Manager {
   /** What a child's session file says of a provider's stop. All branches of a session and its forks share that file, so it can hold a stop that a record from another branch does not name. */
   private stopIn(child: Saved): string | undefined {
     const file = this.file(child);
-    const answer = (head: string): boolean => head.startsWith('{"type":"message"') && head.includes('"role":"assistant"');
     let stop: string | undefined;
     try {
-      if (file) readRecords<{ message: AnswerEnd }>(file, answer, ({ message }) => (stop = standingStop(message, stop)));
+      if (file) readRecords<{ message: AnswerEnd }>(file, isAnswer, ({ message }) => (stop = standingStop(message, stop)));
     } catch (error) {
       return `whether the provider stopped it is not known, since ${(error as Error).message}`;
     }
@@ -416,7 +466,9 @@ export class Manager {
     if (role.lists) notes.push(`The role's list of extensions has no effect here. What a subagent loads stands under extensions in subagents.json.`);
     const dir = ctx.sessionManager.getSessionFile() ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : this.folder();
     const taken = (id: string): boolean => this.children.has(id) || this.byName.has(id) || names.includes(id);
-    const children = choices.map(({ model, effort, named }, i): Child => {
+    const children = choices.map(({ apart, model, effort, named }, i): Child => {
+      const others = choices.filter((_, k) => k !== i).map((c) => familyOf(c.model));
+      const outside = [...new Set([...apart, ...others])].filter((family) => family !== familyOf(model));
       return {
         id: freeId(dir, taken),
         name: names[i] ?? base,
@@ -425,6 +477,7 @@ export class Manager {
         model: refOf(model),
         effort,
         ...(named ? { named } : {}),
+        ...(outside.length ? { apart: outside } : {}),
         cwd,
         dir,
         state: "queued",
@@ -590,6 +643,15 @@ export class Manager {
     if (this.scratch) fs.rmSync(this.scratch, { recursive: true, force: true });
   }
 
+  /** Says which answers of a child came from a family that it was to stay outside of. An extension of the child can move it there. */
+  private mixed(child: Child): string | undefined {
+    const by = Object.entries(joined(child.by, child.pass?.progress.by));
+    const inside = by.filter(([ref]) => child.apart?.includes(familyOfRef(ref)));
+    if (!inside.length) return undefined;
+    const all = by.reduce((sum, [, n]) => sum + n, 0);
+    return `${inside.map(([ref, n]) => `${n} of its ${all} answers came from ${ref}`).join(", ")}, a model of the family that it was to stay outside of. Its word is not wholly that of a second family.`;
+  }
+
   /** `news` leaves out the long commands that the session has heard of. */
   private render(child: Child, chars: number, news = false): string {
     const minutes = ((child.endedAt ?? Date.now()) - child.startedAt) / 60_000;
@@ -607,6 +669,8 @@ export class Manager {
     }
     const file = this.file(child);
     if (ran.model !== child.model) lines.push(`It was started on ${child.model} and changed models on the way.`);
+    const mixed = this.mixed(child);
+    if (mixed) lines.push(mixed);
     if (child.state === "failed" || child.state === "stopped") {
       const end = `It ${child.state === "failed" ? "failed" : "was stopped"}: ${child.error ?? "no reason recorded"}.`;
       // Behind a provider's stop a message would ask for the stopped request again.
@@ -703,7 +767,8 @@ export class Manager {
     const asked = (request.thinking as Effort | undefined) ?? suffix ?? configured ?? role.thinking ?? (ctx.thinkingLevel as Effort | undefined) ?? "medium";
     const { level, asked: lowered } = chooseEffort(model, asked);
     if (lowered) notes.push(`${model.id} has no level ${lowered}; it runs at ${level}.`);
-    return { model, effort: level, notes, named: by.toLowerCase().startsWith(`${model.provider.toLowerCase()}/`) };
+    const apart = [...outside].filter((family) => family !== familyOf(model));
+    return { apart, model, effort: level, notes, named: by.toLowerCase().startsWith(`${model.provider.toLowerCase()}/`) };
   }
 
   /** Throws where the settings do not say which extensions a child may load. */
@@ -857,14 +922,28 @@ export class Manager {
     const parentFile = ctx.sessionManager.getSessionFile();
     // The path can be relative to this process, and the child can work in another folder.
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    // An extension of the child may move it to another model at a fault, and it reads its order from this name.
+    // Children that a check starts work for its answer, so they keep the order that it was given.
+    if (child.apart) Object.assign(env, { [ORDER_ENV]: orderApart(process.env[ORDER_ENV] ?? this.hostOrder(ctx), child.apart) });
     return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), passOn: (report) => this.onReceipt(report), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
+  }
+
+  /** The order of models that the user's own extensions keep beside them, or undefined where no such file reads. */
+  private hostOrder(ctx: ExtensionContext): string | undefined {
+    try {
+      const ids: unknown = JSON.parse(fs.readFileSync(path.join(this.agentDir, "extensions", "model-ladder.json"), "utf8"));
+      return ladderOrder(ids, (provider, id) => ctx.modelRegistry.find(provider, id) !== undefined);
+    } catch {
+      return undefined;
+    }
   }
 
   private roleFile(child: Child): string {
     return path.join(child.dir, `${child.id}.role.md`);
   }
 
-  private end(child: Child, outcome: Outcome, at = Date.now(), news = true): void {
+  /** `turns` are those of a pass that this process did not see. */
+  private end(child: Child, outcome: Outcome, at = Date.now(), news = true, turns = 0): void {
     const { pass } = child;
     fs.rmSync(this.roleFile(child), { force: true });
     delete child.pass;
@@ -872,7 +951,7 @@ export class Manager {
     child.state = outcome.state;
     child.text = outcome.text;
     child.endedAt = at;
-    child.turns = pass?.spent.turns ?? 0;
+    child.turns = pass?.spent.turns ?? turns;
     const ran = pass ? actual(child, pass) : child;
     if (pass) {
       if (outcome.stop !== undefined) child.stop = outcome.stop;
@@ -881,6 +960,7 @@ export class Manager {
         if (child.behind) child.freed = child.behind;
       }
       child.ran = ran;
+      child.by = joined(child.by, pass.progress.by);
       child.faults = [pass.faults, outcome.note].filter(Boolean).join("\n");
       const receipt = pass.receipts.text(child.cwd, outcome.text);
       if (receipt !== undefined) child.receipt = receipt;

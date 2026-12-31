@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { baseName, chooseEffort, familyOf, findModel, firstModel, parseModelRequest, stepDown } from "../src/models.ts";
+import { baseName, chooseEffort, familyOf, findModel, firstModel, ladderOrder, orderApart, parseModelRequest, stepDown } from "../src/models.ts";
 
 const model = (provider, id, thinkingLevelMap) => ({ provider, id, reasoning: true, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) });
 const opus = model("amazon-bedrock", "global.anthropic.claude-opus-5-6", { xhigh: "xhigh", max: "max" });
@@ -76,4 +76,17 @@ test("stepping down goes one level at a time and stops at high", () => {
   assert.equal(stepDown(opus, "xhigh"), "high");
   assert.equal(stepDown(opus, "high"), undefined);
   assert.equal(stepDown(opus, "medium"), undefined);
+});
+
+test("the order of a check leaves out the families that it is to stay outside of, and one that is not known names no model", () => {
+  const order = "amazon-bedrock/global.anthropic.claude-fable-5-2 amazon-bedrock/global.openai.gpt-6.2-astra amazon-bedrock/global.zai.glm-5.3";
+  assert.equal(orderApart(order, ["anthropic"]), "amazon-bedrock/global.openai.gpt-6.2-astra amazon-bedrock/global.zai.glm-5.3");
+  assert.equal(orderApart(undefined, ["anthropic"]), "");
+  assert.equal(orderApart("amazon-bedrock/global.anthropic.claude-fable-5-2", ["anthropic"]), "");
+});
+
+test("the list of model-ladder.json becomes an order under the first provider that has each model", () => {
+  const has = (provider, id) => (id === "a" ? true : id === "b" && provider === "amazon-bedrock-runtime");
+  assert.equal(ladderOrder(["a", "b", "c"], has), "amazon-bedrock/a amazon-bedrock-runtime/b");
+  for (const ids of [undefined, {}, [], ["a", 1], ["a b"], ["a,b"], [""]]) assert.equal(ladderOrder(ids, has), undefined, JSON.stringify(ids));
 });

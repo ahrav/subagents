@@ -57,6 +57,8 @@ export interface Progress {
   live?: { kind: "text" | "thinking"; text: string };
   /** The model that gave the last answer. An extension in the child may change it, for example behind a provider's stop. */
   model?: string;
+  /** How many whole answers each model gave in this pass. */
+  by: Record<string, number>;
 }
 
 /** A tool call of the child that has not ended. */
@@ -161,7 +163,7 @@ export function activity(progress: Pick<Progress, "phase" | "doing"> | undefined
 
 export class Pass {
   readonly spent: Spent = { turns: 0, usage: noUsage() };
-  readonly progress: Progress = { phase: "starting", since: Date.now(), doing: "", unread: 0 };
+  readonly progress: Progress = { phase: "starting", since: Date.now(), doing: "", unread: 0, by: {} };
   /** The checks that the child and its own children ran, and what changed files. */
   readonly receipts = new Receipts();
   private readonly process: PiProcess;
@@ -457,7 +459,11 @@ export class Pass {
     this.spent.turns += 1;
     addUsage(this.spent.usage, message.usage);
     if (message.thinkingLevel) this.progress.effort = message.thinkingLevel;
-    if (message.provider && message.model) this.progress.model = `${message.provider}/${message.model}`;
+    if (message.provider && message.model) {
+      const model = `${message.provider}/${message.model}`;
+      this.progress.model = model;
+      if (message.stopReason !== "error" && message.stopReason !== "aborted") this.progress.by[model] = (this.progress.by[model] ?? 0) + 1;
+    }
     const call = partsOf(message).findLast((p) => p.type === "toolCall");
     if (call) {
       this.progress.doing = inWords(call.name, Object.values(call.arguments ?? {}).find((v) => typeof v === "string"));
