@@ -7,7 +7,10 @@ import { Session, agent, call, run, script, sleep, until } from "./support/sessi
 const PARTNER = (dir) => `import * as fs from "node:fs";
 export default (pi) => {
   if (process.env.PI_SUBAGENTS_DEPTH) return;
-  pi.events.on("subagents:roles", (dirs) => dirs.push(${JSON.stringify(dir)}));
+  pi.events.on("subagents:roles", (dirs) => {
+    dirs.push(${JSON.stringify(dir)});
+    fs.appendFileSync(process.env.SCRIPT_LOG + ".lookups", [Date.now(), dirs.ctx?.sessionManager.getSessionId(), dirs.ctx?.isProjectTrusted()].join(" ") + "\\n");
+  });
   pi.events.on("subagents:ended", (ended) => fs.appendFileSync(process.env.SCRIPT_LOG + ".ended", JSON.stringify(ended) + "\\n"));
   for (const name of ["begun", "told"]) pi.events.on("subagents:" + name, (event) => {
     const log = process.env.SCRIPT_LOG;
@@ -41,13 +44,16 @@ test("another extension brings a role and hears of every end, also of one during
     assert.deepEqual([ended()[1].name, ended()[1].state], ["second", "done"]);
     await until(() => s.notices().length === 2, "the second result");
     await sleep(200);
-    const file = (await s.rpc({ type: "get_state" })).data.sessionFile;
+    const { sessionFile: file, sessionId } = (await s.rpc({ type: "get_state" })).data;
     const entries = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.equal(entries.filter((e) => e.type === "usage").length, 2);
     const { state, endedAt } = entries.findLast((e) => e.customType === "subagents").data;
     const [gone, back] = [".gone", ".back"].map((name) => Number(fs.readFileSync(s.log + name, "utf8")));
     assert.equal(state, "done");
     assert.ok(gone < endedAt && endedAt < back, `the end at ${endedAt} falls into the reload from ${gone} to ${back}`);
+    const lookups = fs.readFileSync(`${s.log}.lookups`, "utf8").trim().split("\n").map((l) => l.split(" "));
+    assert.deepEqual([...new Set(lookups.map(([, id]) => id))], [sessionId], "each lookup names the session that asks");
+    assert.ok(lookups.some(([at]) => Number(at) < gone) && lookups.some(([at]) => Number(at) > gone), "ahead of the reload and behind it");
     await s.stop();
   } finally {
     s.child.kill("SIGKILL");

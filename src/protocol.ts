@@ -1,4 +1,5 @@
 import type { Usage } from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Change, Check } from "./receipts.ts";
 
 /** Set in each child process to its depth below the main session, counted from 1. */
@@ -12,7 +13,7 @@ export const NEAR_ENV = "PI_SUBAGENTS_NEAR";
 
 /**
  * Other extensions meet this one on `pi.events`.
- * `subagents:roles` carries an array of directories; a listener adds the directory of its role files while the event is being emitted.
+ * `subagents:roles` carries a `RoleDirs`; a listener adds the directory of its role files while the event is being emitted.
  * `subagents:begun` carries a `Begun` record each time a pass is put in line, ahead of its start and of the tool's result.
  * `subagents:told` carries a `Told` record behind a message that the user sent by the screen or by `/subagents tell`.
  * `subagents:ended` carries an `Ended` record each time a subagent's pass is over. So is that of a subagent that ended in line.
@@ -21,6 +22,12 @@ export const ROLES_EVENT = "subagents:roles";
 export const BEGUN_EVENT = "subagents:begun";
 export const TOLD_EVENT = "subagents:told";
 export const ENDED_EVENT = "subagents:ended";
+
+/**
+ * The directories with role files of other packages. `ctx` is the context of the session that looks a role up. The first lookups of a session come in this
+ * package's own `session_start`, where a pass that waited over a reload can start, so a listener that loads behind this package has no context of its own yet.
+ */
+export type RoleDirs = string[] & { readonly ctx?: ExtensionContext };
 
 /** One child as a tool result, a notice and an event name it. */
 export interface ChildRef {
