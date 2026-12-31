@@ -11,7 +11,7 @@ import { type Launch, type Outcome, Pass, type Place, type Spent, type State } f
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, ladderOrder, orderApart, parseModelRequest, refOf } from "./models.ts";
-import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
+import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, type RoleDirs, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
 import { inert, tag } from "./tags.ts";
@@ -355,7 +355,8 @@ export class Manager {
 
   roles(): Roles {
     const { ctx } = this;
-    const dirs: string[] = [];
+    // A listener that walks the array meets directories alone.
+    const dirs: RoleDirs = Object.defineProperty([], "ctx", { value: ctx });
     this.pi?.events.emit(ROLES_EVENT, dirs);
     return loadRoles(this.agentDir, ctx?.cwd ?? process.cwd(), ctx?.isProjectTrusted() ?? false, dirs);
   }
