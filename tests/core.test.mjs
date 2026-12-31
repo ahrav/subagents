@@ -273,15 +273,21 @@ await run("a message in line behind a reload still starts its pass, and what the
   assert.deepEqual(fs.readFileSync(`${s.log}.passes`, "utf8").trim().split("\n"), ["begun kid 1", "ended kid 1", "begun filler 1", "begun kid 2", "ended filler 1", "ended kid 2"]);
 });
 
-await run("a reload that brings another version of this package ends a child at work and tells the session", { extensions: { "again.ts": RELOAD, "older.ts": OLDER } }, async (s) => {
-  await s.prompt(agent(script(call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
-  await until(() => s.requests(1).length === 1, "the child's first request");
+await run("a reload that brings another version of this package ends a child at work and tells the session", { extensions: { "again.ts": RELOAD, "older.ts": OLDER, "ended.ts": `import * as fs from "node:fs";
+export default (pi) => {
+  if (process.env.PI_SUBAGENTS_DEPTH) return void pi.on("turn_end", (_e, ctx) => pi.setModel(ctx.modelRegistry.find("scripted", "gpt-one")));
+  pi.events.on("subagents:ended", (e) => fs.appendFileSync(process.env.SCRIPT_LOG + ".ends", JSON.stringify([e.name, e.model, e.turns]) + "\\n"));
+};` } }, async (s) => {
+  await s.prompt(agent(script(call("bash", { command: "true" }), call("bash", { command: "sleep 300" })), { name: "kid" }), { text: "ok" });
+  await until(() => s.requests(1).length === 2, "the child's second request");
   await s.settled(1);
   const { pid } = s.requests(1)[0];
+  await sleep(300);
   s.ends(pid);
   s.lost = ["kid 1"];
   await s.rpc({ type: "prompt", message: "/again" });
   await until(() => s.notices().length === 1, "the word to the session, which wakes it");
+  assert.equal(fs.readFileSync(`${s.log}.ends`, "utf8"), '["kid","scripted/gpt-one",2]\n');
   assert.match(s.notices()[0], /name="kid" state="stopped"[^]*a reload brought another version of this package/);
   await until(() => !alive(pid), "the child's end", 10_000);
   await s.settled(2);
@@ -473,4 +479,17 @@ await run("a print run stays for its wait where another extension asks for a req
   const out = spawnSync(process.execPath, [pi, "-p", "-e", "bare.ts", "-e", entry, "--model", "scripted/claude-one", steps], { cwd: s.cwd, encoding: "utf8", timeout: 40_000, env: s.env });
   assert.deepEqual([out.status, out.signal, out.error], [0, null, undefined], out.stderr);
   assert.ok(s.requests(0).some((r) => r.last.startsWith("<wait ")), "the wait's word reaches the model");
+});
+
+await run("a message that another extension queues goes out at once beside a wait in a print run", { files: { "queues.ts": `export default function (pi) {
+  let asked = false;
+  pi.on("agent_before_settle", () => (asked ? undefined : ((asked = true), pi.sendUserMessage("queued words", { deliverAs: "followUp" }))));
+}` } }, async (s) => {
+  const steps = script({ tools: [waiting("build", 8)] }, { text: "waiting" }, ...Array(3).fill({ text: "final words" }));
+  const out = spawnSync(process.execPath, [pi, "-p", "-e", "queues.ts", "-e", entry, "--model", "scripted/claude-one", steps], { cwd: s.cwd, encoding: "utf8", timeout: 40_000, env: s.env });
+  assert.deepEqual([out.status, out.signal, out.error], [0, null, undefined], out.stderr);
+  const sent = s.requests(0);
+  assert.equal(sent[2].last, "queued words");
+  assert.ok(sent[2].at - sent[1].at < 5000, `the queued message went out ${sent[2].at - sent[1].at} ms behind the request before it`);
+  assert.ok(sent.some((r) => r.last.startsWith("<wait ")), "the wait's word reaches the model");
 });

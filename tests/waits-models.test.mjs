@@ -274,6 +274,34 @@ await run("a check that ends with its session names the models that answered", {
   assert.match(told, /1 of its 2 answers came from scripted\/claude-two, a model of the family that it was to stay outside of/);
 });
 
+/** Moves a child to gpt-one behind a step, once the file `move` is there. */
+const MOVES_LATER = `import { existsSync } from "node:fs";
+export default (pi) => process.env.PI_SUBAGENT_CHILD && pi.on("turn_end", async (_e, ctx) => void (existsSync("move") && (await pi.setModel(ctx.modelRegistry.find("scripted", "gpt-one")))));`;
+
+await run("a check behind a fork stays outside of each family that answered in its author's file", { settings: { enabledModels: ["scripted/claude-one", "scripted/gpt-one", "scripted/plain"] }, extensions: { "moves.ts": MOVES_LATER } }, async (s) => {
+  const file = (name) => path.join(s.cwd, name);
+  const go = call("bash", { command: "until [ -e go ]; do sleep 0.05; done" });
+  await s.prompt(agent(script(go, { text: "first words" }), { name: "author", model: "claude-one" }), { text: "ok" });
+  await until(() => s.requests(1).length === 1, "the author's first request");
+  await s.idle();
+  await s.prompt({ text: "the point of the fork" });
+  await s.idle();
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  fs.writeFileSync(file("go"), "");
+  await until(() => s.notices().some((n) => n.includes("first words")), "the author's first answer");
+  await s.idle();
+  fs.writeFileSync(file("move"), "");
+  await s.prompt(agent(script(call("bash", { command: "true" }), { text: "later words" }), { resume: "author", run_in_background: false }), { text: "ok" });
+  await s.idle();
+  assert.match(s.results("Agent").at(-1).text, /model="scripted\/gpt-one"[^]*later words/);
+  fs.rmSync(file("move"));
+  s.lost = ["author 1"];
+  await s.rpc({ type: "fork", entryId: messages.at(-1).entryId });
+  await s.prompt(agent(script({ text: "seen" }), { name: "check", against: "author", run_in_background: false }), { text: "ok" });
+  await s.idle();
+  assert.match(s.results("Agent").at(-1).text, /name="check" state="done"[^>]*model="scripted\/plain"/);
+});
+
 await run("the result says which answers of a check came from the author's family", { extensions: { "moves.ts": ORDERED }, env: { MOVE: "claude-two" } }, async (s) => {
   const work = script(call("bash", { command: "true" }), { text: "seen" });
   await s.prompt(agent(script({ text: "k" }), { name: "author", model: "claude-one", run_in_background: false }), agent(work, { against: "author", model: "gpt-one", run_in_background: false }), agent(work, { model: "gpt-one", run_in_background: false }), { text: "ok" });

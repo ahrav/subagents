@@ -58,7 +58,9 @@ What a child writes through `bash` goes past this check, and so does a child who
 - **The output of `wait_for`.** A result holds up to 4,000 characters of the output. Where it leaves something out, it
   names a file with all of it. Only you can read that file, and it goes when the session ends. Where pi has kept the
   output itself, above 50 KB or 2,000 lines, the result names pi's file.
-- **Print mode.** `pi -p` stays until its children and waits are through. A next request that another extension asks for goes out at once.
+- **Print mode.** `pi -p` stays until its children and waits are through. Another extension can ask for a next request. It goes out at
+  once where that extension loads before this one and the model has something to answer, or where its message is queued. An extension that loads behind this one and takes that request back ends the
+  run, with its children and waits.
 
 ## Stops, faults and rate limits
 
@@ -79,7 +81,7 @@ What a child writes through `bash` goes past this check, and so does a child who
   until you quit.
 - **`/reload`** leaves children running, except where it brings another version of this package that cannot take them
   over: they end then, and the session hears of it. A result that has not arrived yet arrives behind the reload, whichever
-  later version comes. A child that ends in the middle of such a reload counts as stopped, and its last words come with the
+  later version comes. Where one process holds several sessions, each gets what is its own. A child that ends in the middle of such a reload counts as stopped, and its last words come with the
   notice. Waits end with a reload, and the session gets each command to start it again.
 - **Quitting** stops children, and a later run of the session can continue them. Waits end with the session.
 - **A crash.** The next run names the children that ended with the session, beside your next message.

@@ -14,11 +14,13 @@ import { guardWrites } from "./writes.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
 const PARKED_VERSION = 5;
+/** Longer than any reload takes, also on a busy host. */
+const PARKED_MS = 10 * 60_000;
 const PARKED = Symbol.for("subagents.parked");
 const LOADED = Symbol.for("subagents.loaded");
 
 interface Slots {
-  [PARKED]?: { version: number; manager: Manager } | undefined;
+  [PARKED]?: { version: number; manager: Manager; session?: string } | undefined;
   [LOADED]?: boolean;
 }
 const slots = globalThis as Slots;
@@ -208,12 +210,9 @@ export default function subagents(pi: ExtensionAPI): void {
     pi.on("session_shutdown", () => void delete slots[LOADED]);
   }
   const parked = slots[PARKED];
-  slots[PARKED] = undefined;
-  const manager = parked?.version === PARKED_VERSION ? parked.manager : new Manager(getAgentDir());
-  if (parked && parked.manager !== manager) {
-    manager.inherit(parked.manager);
-    void parked.manager.close();
-  }
+  const kept = parked?.version === PARKED_VERSION ? parked.manager : undefined;
+  if (kept) slots[PARKED] = undefined;
+  const manager = kept ?? new Manager(getAgentDir());
   let ui: ExtensionContext["ui"] | undefined;
   let reported = 0;
   let shown: string | undefined;
@@ -272,6 +271,13 @@ export default function subagents(pi: ExtensionAPI): void {
         now: Date.now(),
       }));
     }
+    const former = slots[PARKED];
+    // One process can hold several sessions, and only the one that reloads takes what it parked.
+    if (former && event.reason === "reload" && (former.session ?? ctx.sessionManager.getSessionId()) === ctx.sessionManager.getSessionId()) {
+      slots[PARKED] = undefined;
+      manager.inherit(former.manager);
+      void former.manager.close();
+    }
     manager.bind(pi, ctx);
     manager.onChange = show;
     if (level > 0) manager.onUsage = (usage) => tell({ type: "usage", usage });
@@ -280,13 +286,22 @@ export default function subagents(pi: ExtensionAPI): void {
     if (level === 0 && manager.problems.length && ctx.hasUI) ctx.ui.notify(`subagents:\n${manager.problems.join("\n")}`, "warning");
     show();
   });
-  pi.on("session_shutdown", async (event) => {
+  pi.on("session_shutdown", async (event, ctx) => {
     manager.onChange = () => {};
     widget?.close();
     if (event.reason === "reload") {
       waits.close("the extensions were reloaded");
       manager.unbind();
-      slots[PARKED] = { version: PARKED_VERSION, manager };
+      // What another session parked has no way back from here on.
+      void slots[PARKED]?.manager.close();
+      const own = { version: PARKED_VERSION, manager, session: ctx.sessionManager.getSessionId() };
+      slots[PARKED] = own;
+      // A reload that never comes to its end leaves no child at work.
+      setTimeout(() => {
+        if (slots[PARKED] !== own) return;
+        slots[PARKED] = undefined;
+        void manager.close();
+      }, PARKED_MS).unref();
       return;
     }
     waits.close();
@@ -316,9 +331,10 @@ export default function subagents(pi: ExtensionAPI): void {
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }] };
   });
   pi.on("agent_before_settle", async (event, ctx) => {
-    // A print run ends its process when it settles, so it stays until its children and waits are through, unless an earlier handler has asked for one
-    // more request that can run.
-    if (!(event.continue && event.context.canContinue) && (ctx.mode === "print" || ctx.mode === "json")) while (inbox.size === 0 && manager.activeCount + waits.size > 0) await new Promise((resolve) => setTimeout(resolve, 100));
+    // A print run ends its process when it settles, so it stays until its children and waits are through, unless a next request is there that can run: a
+    // queued one, or one that an earlier handler asks for.
+    const goesOn = (): boolean => ctx.hasPendingMessages() || (event.continue && event.context.canContinue);
+    if (ctx.mode === "print" || ctx.mode === "json") while (!goesOn() && inbox.size === 0 && manager.activeCount + waits.size > 0) await new Promise((resolve) => setTimeout(resolve, 100));
     const message = inbox.take();
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }], continue: true };
   });
