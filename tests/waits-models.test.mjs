@@ -250,10 +250,28 @@ await run("a check gets an order of models without the author's family, and othe
   assert.equal(named, ORDER, "the call named a model of the author's family");
 });
 
-await run("without an order in the session a child gets none", { extensions: { "moves.ts": ORDERED } }, async (s) => {
+await run("without a known order a check may go to no other model, and another child gets the session's lack of one", { extensions: { "moves.ts": ORDERED } }, async (s) => {
   await s.prompt(agent(script({ text: "k" }), { name: "author", model: "claude-one", run_in_background: false }), agent(script({ text: "k" }), { against: "author", run_in_background: false }), { text: "ok" });
   await s.settled(1);
-  assert.deepEqual(orders(s), [null, null]);
+  assert.deepEqual(orders(s), [null, ""], "an extension reads an absent order as its own, with every family in it");
+});
+
+await run("a check that ends with its session names the models that answered", { extensions: { "moves.ts": ORDERED }, env: { MOVE: "claude-two" } }, async (s) => {
+  const work = script(call("bash", { command: "true" }), call("bash", { command: "sleep 300" }), { text: "never" });
+  await s.prompt(agent(script({ text: "k" }), { name: "author", model: "claude-one", run_in_background: false }), agent(work, { name: "check", against: "author", model: "gpt-one" }), { text: "ok" });
+  await until(() => s.requests(1).filter((r) => r.model === "claude-two").length === 1 && s.kept().length > 0, "the check's second request");
+  await sleep(300);
+  s.ends(s.requests(1).at(-1).pid);
+  s.lost = ["check 1"];
+  await s.prompt({ text: "a later turn" });
+  await s.settled(2);
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  await s.rpc({ type: "fork", entryId: messages[1].entryId });
+  await s.prompt({ text: "in the fork" });
+  await s.settled(3);
+  const [told] = s.notices();
+  assert.match(told, /name="check" state="stopped"[^>]*model="scripted\/claude-two"[^>]*turns="[23]"/);
+  assert.match(told, /1 of its 2 answers came from scripted\/claude-two, a model of the family that it was to stay outside of/);
 });
 
 await run("the result says which answers of a check came from the author's family", { extensions: { "moves.ts": ORDERED }, env: { MOVE: "claude-two" } }, async (s) => {

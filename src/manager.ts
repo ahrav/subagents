@@ -10,7 +10,7 @@ import { JsonlReader } from "./jsonl.ts";
 import { type Launch, type Outcome, Pass, type Place, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
-import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, orderApart, parseModelRequest, refOf } from "./models.ts";
+import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, ladderOrder, orderApart, parseModelRequest, refOf } from "./models.ts";
 import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
@@ -141,8 +141,8 @@ class StoppedBrief extends Error {
   }
 }
 
-/** Hands on each record of a session file whose first bytes `wants` accepts, and holds one piece of the file at a time. A file that is gone and a line that broke off give none. Any other fault is thrown. */
-function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord: (record: T) => void): void {
+/** Hands on each record of a session file from the byte `from` on whose first bytes `wants` accepts, and holds one piece of the file at a time. A file that is gone and a line that broke off give none. Any other fault is thrown. */
+function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord: (record: T) => void, from = 0): void {
   let fd: number | undefined;
   try {
     fd = fs.openSync(file, "r");
@@ -155,10 +155,11 @@ function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord
       }
       onRecord(record);
     });
-    for (;;) {
+    for (let at = from; ; ) {
       const chunk = Buffer.allocUnsafe(1 << 20);
-      const length = fs.readSync(fd, chunk);
+      const length = fs.readSync(fd, chunk, 0, chunk.length, at);
       if (length === 0) break;
+      at += length;
       reader.push(chunk.subarray(0, length));
     }
     reader.push(Buffer.from("\n"));
@@ -168,6 +169,9 @@ function readRecords<T>(file: string, wants: (head: string) => boolean, onRecord
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
+
+/** Whether a line of a session file is an answer of the model, by its first bytes. */
+const isAnswer = (head: string): boolean => head.startsWith('{"type":"message"') && head.includes('"role":"assistant"');
 
 const actual = (child: Child, pass: Pass): { model: string; effort: string } => ({ model: pass.progress.model ?? child.model, effort: pass.progress.effort ?? child.effort });
 
@@ -301,10 +305,41 @@ export class Manager {
       const stop = this.stopOf(child);
       if (stop !== undefined) child.stop = stop;
       const file = this.file(child);
-      this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt, reason !== "fork");
+      const turns = this.countCut(child);
+      this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt, reason !== "fork", turns);
       // Its last words are in its session file.
       delete child.text;
     }
+  }
+
+  /**
+   * Takes from the session file of a child which models gave the answers of its last pass, since the process that counted them is gone, and gives their number.
+   * A later pass that another branch started stands in the same file and counts with it: a check is then rather called mixed than whole.
+   */
+  private countCut(child: Child): number {
+    const file = this.file(child);
+    // One that stood in line has begun no pass since the part that its record names.
+    if (!file || child.state !== "running") return 0;
+    const by: Record<string, number> = {};
+    let turns = 0;
+    try {
+      readRecords<{ message: AnswerEnd & { provider?: string; model?: string; thinkingLevel?: string } }>(
+        file,
+        isAnswer,
+        ({ message: { provider, model, thinkingLevel, stopReason } }) => {
+          turns += 1;
+          if (!provider || !model) return;
+          const ref = `${provider}/${model}`;
+          child.ran = { model: ref, effort: thinkingLevel ?? child.effort };
+          if (stopReason !== "error" && stopReason !== "aborted") by[ref] = (by[ref] ?? 0) + 1;
+        },
+        child.part?.[0],
+      );
+    } catch (error) {
+      if (child.apart) child.faults = `Which models gave its answers is not known, since ${(error as Error).message}.`;
+    }
+    child.by = joined(child.by, by);
+    return turns;
   }
 
   /** A folder that only the user can read and that goes when the session ends. It holds whole outputs of commands, and the sessions of children while the main session keeps none. */
@@ -342,10 +377,9 @@ export class Manager {
   /** What a child's session file says of a provider's stop. All branches of a session and its forks share that file, so it can hold a stop that a record from another branch does not name. */
   private stopIn(child: Saved): string | undefined {
     const file = this.file(child);
-    const answer = (head: string): boolean => head.startsWith('{"type":"message"') && head.includes('"role":"assistant"');
     let stop: string | undefined;
     try {
-      if (file) readRecords<{ message: AnswerEnd }>(file, answer, ({ message }) => (stop = standingStop(message, stop)));
+      if (file) readRecords<{ message: AnswerEnd }>(file, isAnswer, ({ message }) => (stop = standingStop(message, stop)));
     } catch (error) {
       return `whether the provider stopped it is not known, since ${(error as Error).message}`;
     }
@@ -889,27 +923,27 @@ export class Manager {
     // The path can be relative to this process, and the child can work in another folder.
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     // An extension of the child may move it to another model at a fault, and it reads its order from this name.
-    const order = child.apart ? orderApart(process.env[ORDER_ENV] ?? this.hostOrder(), child.apart) : undefined;
-    if (order !== undefined) Object.assign(env, { [ORDER_ENV]: order });
+    // Children that a check starts work for its answer, so they keep the order that it was given.
+    if (child.apart) Object.assign(env, { [ORDER_ENV]: orderApart(process.env[ORDER_ENV] ?? this.hostOrder(ctx), child.apart) });
     return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), passOn: (report) => this.onReceipt(report), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
   }
 
-  /** The order of models that the user's own extensions keep beside them, as a list of ids. */
-  private hostOrder(): string | undefined {
+  /** The order of models that the user's own extensions keep beside them, or undefined where no such file reads. */
+  private hostOrder(ctx: ExtensionContext): string | undefined {
     try {
       const ids: unknown = JSON.parse(fs.readFileSync(path.join(this.agentDir, "extensions", "model-ladder.json"), "utf8"));
-      if (Array.isArray(ids) && ids.every((id) => typeof id === "string" && !/[\s,]/.test(id))) return ids.map((id) => `amazon-bedrock/${id}`).join(" ");
+      return ladderOrder(ids, (provider, id) => ctx.modelRegistry.find(provider, id) !== undefined);
     } catch {
-      // No such file, or one that does not read: nothing here says where the child would go.
+      return undefined;
     }
-    return undefined;
   }
 
   private roleFile(child: Child): string {
     return path.join(child.dir, `${child.id}.role.md`);
   }
 
-  private end(child: Child, outcome: Outcome, at = Date.now(), news = true): void {
+  /** `turns` are those of a pass that this process did not see. */
+  private end(child: Child, outcome: Outcome, at = Date.now(), news = true, turns = 0): void {
     const { pass } = child;
     fs.rmSync(this.roleFile(child), { force: true });
     delete child.pass;
@@ -917,7 +951,7 @@ export class Manager {
     child.state = outcome.state;
     child.text = outcome.text;
     child.endedAt = at;
-    child.turns = pass?.spent.turns ?? 0;
+    child.turns = pass?.spent.turns ?? turns;
     const ran = pass ? actual(child, pass) : child;
     if (pass) {
       if (outcome.stop !== undefined) child.stop = outcome.stop;

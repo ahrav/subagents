@@ -48,12 +48,30 @@ export function familyOf(model: Pick<AnyModel, "id">): string {
 
 /**
  * The order in which the extensions of a child may change its model, without the families in `apart`. `order` is the session's own, as words
- * `provider/id`. Undefined where the session has none: this package names no order of its own.
+ * `provider/id`. An order that is not known gives an empty one, which names no other model: without the variable an extension would take its own order,
+ * with every family in it.
  */
-export function orderApart(order: string | undefined, apart: readonly string[]): string | undefined {
-  return order
-    ?.split(/\s+/)
+export function orderApart(order: string | undefined, apart: readonly string[]): string {
+  return (order ?? "")
+    .split(/\s+/)
     .filter((ref) => ref && !apart.includes(familyOf({ id: ref.slice(ref.indexOf("/") + 1) })))
+    .join(" ");
+}
+
+/** The providers under which the user's extensions look for a model that their list names by its id alone, in their order. */
+const LADDER_PROVIDERS = ["amazon-bedrock", "amazon-bedrock-runtime"];
+
+/**
+ * The words `provider/id` for the list of ids in model-ladder.json. Each id gets the first provider that `has` it, so no model stands in the order twice.
+ * Undefined for a list that the extensions would read in another way than this.
+ */
+export function ladderOrder(ids: unknown, has: (provider: string, id: string) => boolean): string | undefined {
+  if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === "string" && /^[^\s,]+$/.test(id))) return undefined;
+  return (ids as string[])
+    .flatMap((id) => {
+      const provider = LADDER_PROVIDERS.find((name) => has(name, id));
+      return provider ? [`${provider}/${id}`] : [];
+    })
     .join(" ");
 }
 
