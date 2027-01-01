@@ -25,7 +25,7 @@ The design follows a review of how subagent tools were used across a large set o
 | `config.ts` | `subagents.json`: reading and validation |
 | `roles.ts` | Role files: packaged, user, project |
 | `models.ts` | Model lookup, families, effort levels |
-| `stops.ts` | Which end of an answer is a provider's stop |
+| `stops.ts` | The kinds of a provider's stop, and which models each holds a brief back from |
 | `manager.ts` | Launch, queue, stop, resume, records |
 | `pass.ts` | One pass of one child: steering, progress, verdict |
 | `tools.ts` | Which extensions and tool names a role needs in a child |
@@ -75,13 +75,13 @@ The design follows a review of how subagent tools were used across a large set o
     takes the name of the file away, and the one in its line `name:`.
 15. A provider's stop is the reason of a pass until an answer follows it. A fault,
     an abort and a message that an extension takes leave it standing.
-16. A brief behind which a stop stands does not go out again from this session, its
-    later runs or its forks, also while its child is still at work. A message to a
-    child counts as a brief until an answer follows it, and messages that went out
-    as one text count together too. A stop reason that nobody knows counts as a stop.
-    Another branch or a fork that goes on from a point ahead of the stop knows it.
-    A message to the child itself, at work or not, goes only to one that has the
-    extensions that pi finds, since a guard among them takes it.
+16. A brief that a provider stopped does not go to that provider again from this
+    session, its later runs or its forks, and to none while its child is still at work
+    behind the stop. The provider is the maker of the model, whichever host serves it.
+    A message to a child counts as a brief until an answer follows it, and messages
+    that went out as one text count together too. Another branch or a fork that goes on
+    from a point ahead of the stop knows it. An answer ends the stop of its own
+    provider alone. Rules 38 to 41 say what goes out behind a stop.
 17. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
 18. A brief goes to a provider that the call, a role file of the user, a setting or
@@ -89,9 +89,10 @@ The design follows a review of how subagent tools were used across a large set o
     login alone chooses none, and neither does a role file of a project or a package.
     A child gets the session's list at its start, or the word that there is none, and
     so do its own children.
-19. A child goes on as it was started. `resume` with another model or folder, or
-    with `pair`, sends nothing. Each message and each start asks whether the session
-    may send to the child's model as both are then, and otherwise sends nothing.
+19. A child goes on as it was started, save for the model behind a stop (rule 40). `resume`
+    with another model or folder, or with `pair`, sends nothing. Each message and each
+    start asks whether the session may send to the child's model as both are then, and
+    otherwise sends nothing.
 20. What an extension of a child throws is named in the child's result, and so is a
     process that ended badly behind a whole answer.
 21. Without a list in the settings a child loads the extensions that the session
@@ -161,6 +162,29 @@ The design follows a review of how subagent tools were used across a large set o
 37. Foreground calls of one message run side by side, and the model takes its next step
     with the results of all of them. The text of `Agent` rests on this where it tells the
     model to collect the reports that belong together.
+38. The provider's words tell the kind of a stop. A named harm goes ahead of a filter's
+    code beside it. Behind a content filter or a cyber policy the brief, unchanged, goes
+    out at once to a model of another provider: the one that the call names, or else the
+    next one in the order that `Agent` follows anyway. Behind another harm that the
+    provider names it goes to no model. The model's own decline is no stop and holds
+    nothing back. The result and each refusal give the next step, and none asks for other
+    words.
+39. Words that read as a stop and name no kind hold a brief back from every model until
+    its sender says what the end was. The sentence `Stopped by the provider for the
+    request's content`, which pi's side adds to a stop of any kind, names none. The sender
+    puts the line `fault:` ahead of the same brief. A content filter or a cyber policy
+    opens the way to other providers, and an end that was no stop opens it to all. A named
+    harm closes it. Silence and a line that says none of these open nothing, and a line
+    counts only for an end that came ahead of it. The child does not get the line. An
+    answer of another provider in the same child leaves such an end standing for its own
+    provider alone.
+40. A message to a child would send its whole record, so it goes to none whose model the
+    stop holds back, at work or not. A child that has gone on to another provider goes on
+    there. The order of models that its extensions get leaves out each provider that
+    stopped something in its record. In the child itself no notice and no message in line
+    goes to the provider that stopped it.
+41. A record of an earlier version has the words of a stop alone. They tell its kind, and
+    the child's session file tells the provider.
 
 ## Plan
 

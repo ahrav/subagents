@@ -56,7 +56,7 @@ export default function (pi: any) {
       const step = steps[index] ?? { text: "DONE" };
       const last = context.messages.at(-1);
       const system = context.messages.find((x: any) => x.role === "system");
-      if (process.env.SCRIPT_LOG) {
+      if (process.env.SCRIPT_LOG && !options?.signal?.aborted) {
         const entry = { at: Date.now(), pid: process.pid, depth: Number(process.env.PI_SUBAGENTS_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), ...troubles(context.messages), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
         fs.appendFileSync(process.env.SCRIPT_LOG, `${JSON.stringify(entry)}\n`);
       }
@@ -68,7 +68,10 @@ export default function (pi: any) {
       };
       const run = () => {
         if (options?.signal?.aborted) return fail("aborted");
-        if (step.error && failures++ < (step.times ?? Infinity)) return fail("error", step.error);
+        if (step.error && m.id.includes(step.at ?? "") && failures++ < (step.times ?? Infinity)) {
+          if (step.raw) message.rawStopReason = step.raw;
+          return fail("error", step.error);
+        }
         stream.push({ type: "start", partial: message });
         if (step.text) {
           const contentIndex = message.content.push({ type: "text", text: step.text }) - 1;
@@ -95,5 +98,6 @@ export default function (pi: any) {
     },
   });
   provider("scripted", [model("claude-one"), model("claude-two"), model("gpt-one"), model("plain")]);
-  if (process.env.SCRIPT_SECOND) provider("second", [model("gemini-one"), model("grok-one")]);
+  const second = process.env.SCRIPT_SECOND;
+  if (second) provider("second", (second === "1" ? "gemini-one,grok-one" : second).split(",").map((id) => model(id)));
 }

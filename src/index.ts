@@ -4,16 +4,17 @@ import { Type } from "typebox";
 import { installLadder } from "./ladder.ts";
 import { type Child, Manager, refTo } from "./manager.ts";
 import { Strip, describe, drawn, registerView } from "./view.ts";
-import { EFFORTS, type Effort } from "./models.ts";
+import { EFFORTS, type Effort, familyOf } from "./models.ts";
 import { type Became, type Details, REPORT_KEY, type Report, depth } from "./protocol.ts";
 import { keepReceipts } from "./receipts.ts";
+import { type Ended, type Stop, parted, stopsAfter } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { isNested } from "./pass.ts";
 import { Waits } from "./waits.ts";
 import { guardWrites } from "./writes.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
-const PARKED_VERSION = 5;
+const PARKED_VERSION = 6;
 /** Longer than any reload takes, also on a busy host. */
 const PARKED_MS = 10 * 60_000;
 const PARKED = Symbol.for("subagents.parked");
@@ -256,6 +257,17 @@ export default function subagents(pi: ExtensionAPI): void {
       show();
     }
   };
+  pi.on("tool_execution_start", ({ toolCallId, toolName, args }) => {
+    const { says } = parted(String((toolName === "Agent" ? args?.prompt : toolName === "steer_subagent" && args?.message) || ""));
+    if (says !== undefined) manager.lines.set(toolCallId, says);
+  });
+  pi.on("tool_execution_end", ({ toolCallId }) => void manager.lines.delete(toolCallId));
+  let stops: Stop[] = [];
+  const stopped = ({ model }: ExtensionContext): boolean => model !== undefined && stops.some(({ kind, by }) => kind !== "over" && by === familyOf(model));
+  if (level > 0) {
+    pi.on("message_end", ({ message }) => void (message.role === "assistant" && (stops = stopsAfter(stops, message as Ended, []))));
+    pi.on("message_start", ({ message }, ctx) => void (message.role === "user" && stopped(ctx) && ctx.abort()));
+  }
   if (level < manager.config.maxDepth) registerAgentTools(pi, manager, attend);
   registerWait(pi, waits);
   if (level === 0) registerView(pi, manager, waits, manager.config.key);
@@ -313,7 +325,9 @@ export default function subagents(pi: ExtensionAPI): void {
 
   const { inbox } = manager;
   pi.on("input", (event) => {
-    if (event.source !== "extension") inbox.userSpoke();
+    if (event.source === "extension") return;
+    stops = [];
+    inbox.userSpoke();
   });
   pi.on("before_agent_start", (event) => {
     if (event.messageType !== "user") return undefined;
@@ -333,6 +347,7 @@ export default function subagents(pi: ExtensionAPI): void {
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }] };
   });
   pi.on("agent_before_settle", async (event, ctx) => {
+    if (stopped(ctx)) return undefined;
     // A print run ends its process when it settles, so it stays until its children and waits are through, unless a next request is there that can run: a
     // queued one, or one that an earlier handler asks for.
     const goesOn = (): boolean => ctx.hasPendingMessages() || (event.continue && event.context.canContinue);
@@ -340,8 +355,8 @@ export default function subagents(pi: ExtensionAPI): void {
     const message = inbox.take();
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }], continue: true };
   });
-  pi.on("agent_settled", (event) => {
-    inbox.settled(event.aborted);
+  pi.on("agent_settled", (event, ctx) => {
+    inbox.settled(event.aborted || stopped(ctx));
     report();
     show();
   });

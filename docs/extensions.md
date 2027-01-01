@@ -19,4 +19,25 @@ child's environment has the id of the session that started it in `PI_SUBAGENT_PA
 child's session file has the path of that session's file, where it has one, in `parentSession`. By that a program that
 looks through session files tells the file of a child from yours. A session that you fork names one too.
 
+## What a session keeps of a stop
+
+The session has a custom entry `subagents` for each change of a child. Its field `stop` has the provider's words of a stop that
+no answer has followed. Its field `stops` has an item for each provider that stopped something in the child's record:
+`by`, the maker of the model, such as `anthropic`; `words`, those of the provider; `of`, the SHA-256 of each text that was
+stopped, without the space around it; and `kind`:
+
+| `kind` | The texts are held back from |
+|---|---|
+| `filter` | The models of that provider |
+| `harm` | Every model |
+| `unknown` | Every model, until the sender says what the end was |
+| `over` | None. An answer followed, or the sender called it no stop |
+
+The model's own decline leaves neither field. An entry of an earlier version has no `stops`, and its words tell the kind.
+An entry `subagents-answer` holds what a sender said of ends of the kind `unknown`: `said`, the `kind` that it gave them, and
+`of`, each child by its `id` with `by`.
+
+A text for `Agent` or `steer_subagent` can begin with a line `fault:` that says what an end was. This extension reads it from the
+call as the model wrote it. So an extension that reads such a line too can take it off the text, and one line serves both.
+
 [pi-relay](https://github.com/ahrav/pi-relay) uses the first and the last of these events.

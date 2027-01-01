@@ -2,7 +2,7 @@ import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
 import { REPORT_KEY, type Report, addUsage, noUsage, parseReport } from "./protocol.ts";
 import { Receipts } from "./receipts.ts";
-import { type Ended, standingStop } from "./stops.ts";
+import { type Ended, isAnswered } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { AGENT_TOOLS } from "./tools.ts";
 
@@ -15,12 +15,10 @@ export interface Launch {
   stallMs: number;
   /** A tool call that takes longer than this is reported once. */
   commandMs: number;
-  /** The words of a provider's stop at which the child's former pass ended. */
-  stop?: string;
   /** What the child's session is called. It goes over the pipe, since a command line can be read by every user of the host. */
   title: string;
   /** Says why nothing may go to the model that the child runs on, by what the session allows now. */
-  refuses(there: Place | undefined): Promise<string | undefined>;
+  refuses(there: Place | undefined, message?: string): Promise<string | undefined>;
   /** Takes each word on a check or a change, for the parent of this session. */
   passOn(report: Report): void;
 }
@@ -35,8 +33,6 @@ export interface Outcome {
   error?: string;
   /** What went wrong behind a whole answer. */
   note?: string;
-  /** The words of a provider's stop that no answer has followed. */
-  stop?: string;
 }
 
 export interface Spent {
@@ -169,7 +165,7 @@ export class Pass {
   private readonly process: PiProcess;
   private readonly onChange: () => void;
   private readonly onEnd: (outcome: Outcome) => void;
-  private readonly onAnswer: () => void;
+  private readonly onAnswer: (message: Ended, through: boolean) => void;
   private readonly onLong: () => void;
   private readonly refuses: Launch["refuses"];
   private readonly passOn: Launch["passOn"];
@@ -179,7 +175,6 @@ export class Pass {
   private last: AssistantMessage | undefined;
   private earlierText = "";
   private outcome: Outcome | undefined;
-  private byProvider: string | undefined;
   /** True once pi has started a run for a message of this pass. */
   private begun = false;
   /** Requests whose answer decides whether the child goes on after it settles. */
@@ -196,12 +191,11 @@ export class Pass {
   private readonly commands = new Map<string, Command>();
 
   /** `onLong` runs when a command begins to count as long, and when such a one has ended. */
-  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: () => void = () => {}, onLong: () => void = () => {}) {
+  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: (message: Ended, through: boolean) => void = () => {}, onLong: () => void = () => {}) {
     this.onAnswer = onAnswer;
     this.onLong = onLong;
     this.onChange = onChange;
     this.onEnd = onEnd;
-    this.byProvider = launch.stop;
     this.refuses = launch.refuses;
     this.passOn = launch.passOn;
     this.process = new PiProcess({
@@ -239,27 +233,22 @@ export class Pass {
   }
 
   /** Asks the child where its model is, and the session whether something may go there. */
-  private async refusal(): Promise<string | undefined> {
+  private async refusal(message?: string): Promise<string | undefined> {
     let there: Place | undefined;
     await this.process.request({ type: "get_state" }, (data) => (there = (data as { model?: Place }).model));
-    return this.refuses(there);
+    return this.refuses(there, message);
   }
 
   /** Throws where the session may not send to the child's model as it is now. A child that has ended is no error here. */
-  private async allow(): Promise<void> {
+  private async allow(message: string): Promise<void> {
     await this.briefed;
     if (this.outcome) return;
-    const why = await this.refusal().catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${inert(error.message)}` : undefined));
+    const why = await this.refusal(message).catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${inert(error.message)}` : undefined));
     if (why) throw new Error(`Nothing was sent. ${why}`);
   }
 
   get pid(): number | undefined {
     return this.process.pid;
-  }
-
-  /** The words of a provider's stop that no answer has followed so far. */
-  get stopped(): string | undefined {
-    return this.byProvider;
   }
 
   /** The commands that have taken longer than the settings allow without a word. */
@@ -279,7 +268,7 @@ export class Pass {
   /** Hands the child a message for its next step, where the session may send to its model. `taken`: an extension of the child took it, so its model never reads it. `over`: the pass ended first. */
   async steer(message: string, onRead: () => void = () => {}): Promise<"read" | "taken" | "over"> {
     if (this.outcome) return "over";
-    await this.allow();
+    await this.allow(message);
     // The pass can have ended meanwhile, and its process still be there.
     if (this.outcome) return "over";
     this.progress.unread += 1;
@@ -296,7 +285,7 @@ export class Pass {
 
   /** Cuts the child's current step short and gives it the message at once. */
   async interrupt(message: string, onRead?: () => void): Promise<"read" | "taken" | "over"> {
-    await this.allow();
+    await this.allow(message);
     if (this.outcome) return "over";
     this.open += 1;
     try {
@@ -453,16 +442,15 @@ export class Pass {
     if (this.last) this.earlierText = textOf(this.last) || this.earlierText;
     // An extension that guards a stop aborts the run which would follow it. The stop is then how the pass ended, and the abort says nothing new.
     if (message.stopReason !== "aborted" || this.last?.stopReason !== "error") this.last = message;
-    this.byProvider = standingStop(message, this.byProvider);
     // A message that waits for the child's next step has no answer yet.
-    if (message.stopReason !== "error" && message.stopReason !== "aborted" && this.progress.unread === 0) this.onAnswer();
+    this.onAnswer(message, isAnswered(message) && this.progress.unread === 0);
     this.spent.turns += 1;
     addUsage(this.spent.usage, message.usage);
     if (message.thinkingLevel) this.progress.effort = message.thinkingLevel;
     if (message.provider && message.model) {
       const model = `${message.provider}/${message.model}`;
       this.progress.model = model;
-      if (message.stopReason !== "error" && message.stopReason !== "aborted") this.progress.by[model] = (this.progress.by[model] ?? 0) + 1;
+      if (isAnswered(message)) this.progress.by[model] = (this.progress.by[model] ?? 0) + 1;
     }
     const call = partsOf(message).findLast((p) => p.type === "toolCall");
     if (call) {
@@ -541,6 +529,6 @@ export class Pass {
     }
     const { unread } = this.progress;
     if (unread && this.outcome.state !== "done") this.outcome.note = `${unread} message(s) to it were not read.`;
-    this.onEnd({ ...this.outcome, ...(this.byProvider === undefined ? {} : { stop: this.byProvider }) });
+    this.onEnd(this.outcome);
   }
 }

@@ -13,11 +13,12 @@ import { givenBy, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, ladderOrder, orderApart, parseModelRequest, refOf } from "./models.ts";
 import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, type RoleDirs, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
-import { type Ended as AnswerEnd, standingStop } from "./stops.ts";
+import { type Ended as AnswerEnd, type Stop, holding, isAnswered, kindOf, parted, saidToBe, stepBehind, stopIn, stopsAfter, withStop } from "./stops.ts";
 import { inert, tag } from "./tags.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
 
 const ENTRY = "subagents";
+const ANSWER = "subagents-answer";
 const RESULT_CHARS = 10_000;
 const QUIT_WAIT_MS = 3000;
 const SELF = fileURLToPath(new URL("./index.ts", import.meta.url));
@@ -50,6 +51,7 @@ export interface Saved {
   stop?: string;
   /** The digests that stood behind a stop until an answer followed in this pass. */
   freed?: string[];
+  stops?: Stop[];
   /** The model and level that gave the last answer, where they differ from the launch. */
   ran?: { model: string; effort: string };
   /** Of all its passes. */
@@ -70,8 +72,6 @@ export interface Saved {
 
 export interface Child extends Saved {
   pass?: Pass;
-  /** The digests that stood behind a stop as the current pass began. */
-  behind?: string[] | undefined;
   /** True once the result has gone to the inbox or to a caller. */
   told?: boolean;
   /** What extensions of the child's session threw in the last pass, and how its process ended where that was no clean end. */
@@ -108,8 +108,8 @@ export interface Launched {
 }
 
 const saved = (c: Child): Saved => {
-  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, freed, ran, spent, turns, receipt, part, twin, apart, by } = c;
-  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(freed === undefined ? {} : { freed }), ...(ran === undefined ? {} : { ran }), spent, ...(turns === undefined ? {} : { turns }), ...(receipt === undefined ? {} : { receipt }), ...(part === undefined ? {} : { part }), ...(twin === undefined ? {} : { twin }), ...(apart === undefined ? {} : { apart }), ...(by === undefined ? {} : { by }) };
+  const { id, name, label, role, model, effort, named, cwd, dir, state, passes, startedAt, endedAt, error, brief, said, stop, stops, ran, spent, turns, receipt, part, twin, apart, by } = c;
+  return { id, name, label, role, model, effort, ...(named ? { named } : {}), cwd, dir, state, passes, startedAt, ...(endedAt === undefined ? {} : { endedAt }), ...(error === undefined ? {} : { error }), ...(brief === undefined ? {} : { brief }), ...(said === undefined ? {} : { said }), ...(stop === undefined ? {} : { stop }), ...(stops === undefined ? {} : { stops }), ...(ran === undefined ? {} : { ran }), spent, ...(turns === undefined ? {} : { turns }), ...(receipt === undefined ? {} : { receipt }), ...(part === undefined ? {} : { part }), ...(twin === undefined ? {} : { twin }), ...(apart === undefined ? {} : { apart }), ...(by === undefined ? {} : { by }) };
 };
 
 /**
@@ -131,14 +131,35 @@ const digest = (brief: string): string => createHash("sha256").update(brief.trim
 /** The reason of an end that came after a provider's stop, with the words of the stop ahead of it. */
 const afterStop = (error: string, stop: string | undefined): string => (stop === undefined || error.includes(stop) ? error : `${stop}. After that: ${error}`);
 
+interface Answer {
+  kind: Stop["kind"];
+  said: string;
+  of: Array<{ id: string; by: string }>;
+}
+
+/** `id` and `name` identify the child that encountered the stop. */
+interface Standing extends Stop {
+  id: string;
+  name: string;
+  /** True while the child is working on the brief. */
+  atWork: boolean;
+}
+
+const step = (one: Stop, all: readonly Stop[]): string => stepBehind(one.kind, [...new Set(all.filter(({ kind }) => kind === "filter").map(({ by }) => by))]);
+
 /** Thrown for a brief that a provider stopped, with the words of that stop. */
 class StoppedBrief extends Error {
   readonly stop: string;
-  constructor(name: string, stop: string, atWork: boolean) {
-    const next = atWork ? `"${name}" is still at work on it. Wait for its result.` : "A stopped request does not go out again under another name, role or model. Report the stop.";
-    super(`Nothing went out: the provider stopped this same brief in "${name}" (${inert(stop)}). ${next}`);
-    this.stop = stop;
+  constructor(one: Standing, all: readonly Standing[], next = one.atWork ? `"${one.name}" is still at work on it. Wait for its result.` : step(one, all)) {
+    super(`Nothing went out: the provider stopped this same brief in "${one.name}" (${inert(one.words)}). ${next}`);
+    this.stop = one.words;
   }
+}
+
+/** Throws where one of `all` holds its text back from the models of `maker`, or from every model where no maker is given. */
+function refuse(all: readonly Standing[], maker?: string): void {
+  const one = all.find(({ atWork, kind }) => atWork && kind !== "over") ?? holding(all, maker);
+  if (one) throw new StoppedBrief(one, all);
 }
 
 /** Hands on each record of a session file from the byte `from` on whose first bytes `wants` accepts, and holds one piece of the file at a time. A file that is gone and a line that broke off give none. Any other fault is thrown. */
@@ -211,6 +232,25 @@ interface Choice {
 
 const familyOfRef = (ref: string): string => familyOf({ id: ref.slice(ref.indexOf("/") + 1) });
 
+const textsOf = ({ brief = [], said = [] }: Saved): string[] => [...brief, ...said];
+
+function follow(child: Saved, message: AnswerEnd, through = false): void {
+  child.stops = stopsAfter(child.stops ?? [], message, textsOf(child));
+  if (stopIn(message)) child.stop = holding(child.stops, familyOf({ id: message.model ?? "" }))!.words;
+  else if (isAnswered(message)) delete child.stop;
+  if (through) child.said = [];
+}
+
+const standsIn = ({ stop, stops = [] }: Saved): Stop | undefined => stops.find(({ kind, words }) => kind !== "over" && words === stop);
+
+const withStops = (stops: readonly Stop[] = [], stands: readonly Standing[]): Stop[] => stands.reduce<Stop[]>((all, { by, kind, words, of }) => (kind === "filter" ? withStop(all, { by, kind, words, of }) : all), [...stops]);
+
+/** When a stop blocks the record at the child's launch model, the next pass uses the model that the child's guard selected. */
+function seatOf(child: Saved): { model: string; effort: string } {
+  const { stops = [], ran, model } = child;
+  return ran && holding(stops, familyOfRef(model)) && !holding(stops, familyOfRef(ran.model)) ? ran : child;
+}
+
 /**
  * The family of the model that gave the child's answer. One that was stopped has none, and its session file can hold a pass of another branch, so for that
  * child each family that answered counts.
@@ -242,6 +282,7 @@ export class Manager {
   private readonly byName = new Map<string, string>();
   private readonly agentDir: string;
   private pi: ExtensionAPI | undefined;
+  readonly lines = new Map<string, string>();
   /** What a child that ended during a reload still has to write to the session. */
   private owed: Array<(pi: ExtensionAPI) => void> = [];
   private ctx: ExtensionContext | undefined;
@@ -303,13 +344,15 @@ export class Manager {
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type === "custom" && entry.customType === ENTRY && !held.has((entry.data as Saved).id)) last.set((entry.data as Saved).id, entry.data as Saved);
     }
-    const found = [...last.values()].map((data): Child => ({ ...data, waiting: [], watchers: 0 }));
-    for (const child of found) this.keep(child);
+    const found = [...last.values()].map((data): Child => ({ ...data, stops: this.stopsOf(data), waiting: [], watchers: 0 }));
+    for (const child of found) {
+      if (!last.get(child.id)?.stops && !standsIn(child)) delete child.stop;
+      this.keep(child);
+    }
     const cut = found.filter(active);
     if (cut.length && !reloaded) this.inbox.hold();
     for (const child of cut) {
-      const stop = this.stopOf(child);
-      if (stop !== undefined) child.stop = stop;
+      this.replay(child, child.part?.[0]);
       const file = this.file(child);
       const turns = this.countCut(child);
       this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt, reason !== "fork", turns);
@@ -376,87 +419,126 @@ export class Manager {
     throw new Error(`No subagent is called "${inert(nameOrId)}". ${names.length ? `There are: ${names.slice(-20).join(", ")}.` : "None has been started."}`);
   }
 
-  /** What a record says of a provider's stop. A process that was killed wrote no end of its children, so the session file of such a child tells it. A file that does not read counts as a stop. */
-  private stopOf(child: Saved): string | undefined {
-    return child.stop !== undefined || !active(child) ? child.stop : this.stopIn(child);
-  }
-
-  /** What a child's session file says of a provider's stop. All branches of a session and its forks share that file, so it can hold a stop that a record from another branch does not name. */
-  private stopIn(child: Saved): string | undefined {
+  private replay<C extends Saved>(child: C, from?: number): C {
     const file = this.file(child);
-    let stop: string | undefined;
     try {
-      if (file) readRecords<{ message: AnswerEnd }>(file, isAnswer, ({ message }) => (stop = standingStop(message, stop)));
+      if (file) readRecords<{ message: AnswerEnd }>(file, isAnswer, ({ message }) => follow(child, message), from);
     } catch (error) {
-      return `whether the provider stopped it is not known, since ${(error as Error).message}`;
+      child.stop = `whether the provider stopped it is not known, since ${(error as Error).message}`;
+      child.stops = withStop(child.stops ?? [], { by: familyOfRef((child.ran ?? child).model), kind: "unknown", words: child.stop, of: textsOf(child) });
     }
-    return stop;
+    return child;
   }
 
-  /**
-   * Throws where a provider stopped `brief` and no answer has followed: a stopped request does not go out again under another name, role or model. A
-   * child that is still being sent again behind its stop counts too.
-   * The records of the whole session count, those of other branches too, and so do those of each session that it was forked from or started by. A stop in one of them stands
-   * until a record of the same child says that an answer followed that very stop: another branch or a fork can have gone on from a point ahead of it.
-   */
-  private refuseStopped(brief: string): void {
+  private stopsOf(child: Saved, wanted?: string): Stop[] {
+    const { stop: words, stops, ran, model } = child;
+    const of = textsOf(child);
+    if (stops || words === undefined || (wanted !== undefined && !of.includes(wanted))) return stops ?? [];
+    const kind = kindOf(words);
+    if (kind === "declined") return [];
+    const seen = this.replay({ ...child, stops: [] as Stop[] }).stops.filter((stop) => stop.kind !== "over");
+    const makers = seen.length ? seen.map(({ by }) => by) : [model, (ran ?? { model }).model].map(familyOfRef);
+    return [...new Set(makers)].map((by) => ({ by, kind, words, of }));
+  }
+
+  private stopsNow(child: Child): Stop[] {
+    const known = child.stops ?? [];
+    if (child.pass) return known;
+    const later = this.replay({ ...child, stops: [] as Stop[] }, child.part?.[1]).stops;
+    return later.reduce((all, stop) => (all.some(({ by, words }) => by === stop.by && words === stop.words) ? all : withStop(all, stop)), known);
+  }
+
+  private records(): SessionRecord[][] {
     const { ctx } = this.live();
     const sources: SessionRecord[][] = [ctx.sessionManager.getEntries()];
     const seen = new Set<string>();
     for (let from = ctx.sessionManager.getHeader()?.parentSession; from !== undefined && !seen.has(from); ) {
       seen.add(from);
       const records: SessionRecord[] = [];
-      readRecords<SessionRecord>(from, (head) => head.startsWith('{"type":"session"') || head.startsWith(`{"type":"custom","customType":"${ENTRY}"`), (record) => void records.push(record));
+      readRecords<SessionRecord>(from, (head) => head.startsWith('{"type":"session"') || [ENTRY, ANSWER].some((type) => head.startsWith(`{"type":"custom","customType":"${type}"`)), (record) => void records.push(record));
       sources.unshift(records);
       from = records.find((record) => record.type === "session")?.parentSession;
     }
-    const wanted = digest(brief);
-    const holds = (child: Saved): boolean => [child.brief, child.said].some((digests) => digests?.includes(wanted));
-    const barred = new Map<string, { name: string; stop: string; atWork: boolean }>();
-    const bar = (child: Saved, stop: string | undefined, atWork = false): void => void (stop !== undefined && holds(child) && barred.set(child.id, { name: child.name, stop, atWork }));
-    for (const records of sources) {
+    return sources;
+  }
+
+  private standing(text: string): Standing[] {
+    const wanted = digest(text);
+    const found = new Map<string, Standing>();
+    const take = ({ id, name }: Saved, stops: readonly Stop[] = [], atWork = false): void => {
+      for (const stop of stops) if (stop.of.includes(wanted)) found.set(`${id} ${stop.by}`, { ...stop, id, name, atWork });
+    };
+    for (const records of this.records()) {
       const last = new Map<string, Saved>();
+      const said = new Map<string, Stop["kind"]>();
       for (const { type, customType, data } of records) {
+        if (type === "custom" && customType === ANSWER) {
+          const { kind, of } = data as Answer;
+          for (const { id, by } of of) {
+            said.set(`${id} ${by}`, kind);
+            const one = found.get(`${id} ${by}`);
+            if (one) one.kind = kind;
+          }
+        }
         if (type !== "custom" || customType !== ENTRY) continue;
         const child = data as Saved;
         last.set(child.id, child);
-        if (child.freed?.includes(wanted)) barred.delete(child.id);
-        if (!active(child)) bar(child, child.stop);
+        if (child.freed?.includes(wanted)) for (const one of found.values()) if (one.id === child.id) one.kind = "over";
+        take(child, this.stopsOf(child, wanted));
       }
-      for (const child of last.values()) if (active(child) && holds(child) && !this.children.get(child.id)?.pass) bar(child, this.stopOf(child));
+      for (const child of last.values()) {
+        if (!active(child) || !textsOf(child).includes(wanted) || this.children.get(child.id)?.pass) continue;
+        const { stops } = this.replay({ ...child, stops: this.stopsOf(child) }, child.part?.[0]);
+        take(child, stops.map((stop) => ({ ...stop, kind: (stop.kind === "unknown" && said.get(`${child.id} ${stop.by}`)) || stop.kind })));
+      }
     }
-    for (const child of this.children.values()) {
-      if (!child.pass) bar(child, child.stop);
-      else if (child.pass.stopped !== undefined) bar(child, child.pass.stopped, true);
-      else if (child.behind?.includes(wanted)) barred.delete(child.id);
-    }
-    for (const { name, stop, atWork } of barred.values()) throw new StoppedBrief(name, stop, atWork);
+    for (const child of this.children.values()) if (child.pass) take(child, child.stops, child.stop !== undefined);
+    return [...found.values()];
   }
 
-  /**
-   * Throws where a message would send a stopped request again: the session of `child` holds the stopped turn. An extension that guards stops takes such a
-   * message, but a child that finds no extensions can lack it.
-   */
+  private withAnswer(text: string, call?: string, child?: Child): { text: string; stands: Standing[] } {
+    const { says = this.lines.get(call ?? ""), rest } = parted(text);
+    const stands = this.standing(rest);
+    const own = child ? this.stopsNow(child).map((stop): Standing => ({ ...stop, id: child.id, name: child.name, atWork: false })) : [];
+    const open = [...stands, ...own].filter(({ kind, atWork }) => kind === "unknown" && !atWork);
+    if (!stands.length && !open.length) return { text, stands: rest === text ? [] : this.standing(text).filter(({ kind }) => kind !== "over") };
+    const kind = open.length && says !== undefined ? saidToBe(says) : undefined;
+    if (kind && says !== undefined) {
+      const isOpen = (id: string, { by, kind }: Stop): boolean => kind === "unknown" && open.some((one) => one.id === id && one.by === by);
+      for (const one of this.children.values()) {
+        if (!open.some(({ id }) => id === one.id)) continue;
+        one.stops = this.stopsNow(one).map((stop) => (isOpen(one.id, stop) ? { ...stop, kind } : stop));
+        if (!standsIn(one)) delete one.stop;
+        this.save(one);
+      }
+      const answer: Answer = { kind, said: says, of: open.map(({ id, by }) => ({ id, by })) };
+      this.write((pi) => pi.appendEntry(ANSWER, answer));
+      for (const one of stands) if (isOpen(one.id, one)) one.kind = kind;
+    }
+    return { text: rest, stands: stands.filter((one) => one.kind !== "over") };
+  }
+
   private refuseBehindStop(child: Child): void {
-    if (!GIVEN?.alone && this.config.extensions === "all") return;
-    const stop = child.pass ? child.pass.stopped : (child.stop ?? this.stopIn(child));
-    if (stop !== undefined) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${inert(stop)}), and a message would send it again. Report the stop.`);
+    const stops = this.stopsNow(child);
+    const one = holding(stops, child.pass ? undefined : familyOfRef(seatOf(child).model));
+    if (one) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${inert(one.words)}), and a message would send it again. ${step(one, stops)}`);
   }
 
   launch(request: LaunchRequest): Launched {
     const { pi, ctx } = this.live();
     this.ready();
-    this.refuseStopped(request.prompt);
+    const { text: prompt, stands } = this.withAnswer(request.prompt, request.call);
+    refuse(stands);
     const role = this.role(request.role);
     const cwd = path.resolve(ctx.cwd, request.cwd ?? ".");
     if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`cwd ${cwd} is not a directory.`);
     const author = request.against ? this.find(request.against) : undefined;
     const avoid = new Set(author ? familiesOf(author) : []);
-    const first = this.choose(request, role, ctx, avoid);
+    const first = this.choose(request, role, ctx, stands, avoid);
     const choices = [first];
     if (request.pair) {
       const { model: _named, ...rest } = request;
-      choices.push(this.choose(rest, role, ctx, new Set([...avoid, familyOf(first.model)]), true));
+      choices.push(this.choose(rest, role, ctx, stands, new Set([...avoid, familyOf(first.model)]), true));
     }
     // The name stands in results and in other text for the model.
     const base = inert(request.name?.trim() ?? "") || this.freeName(role.name);
@@ -491,7 +573,7 @@ export class Manager {
         passes: 0,
         startedAt: Date.now(),
         spent: { turns: 0, usage: noUsage() },
-        waiting: [request.prompt],
+        waiting: [prompt],
         watchers: 0,
       };
     });
@@ -508,23 +590,25 @@ export class Manager {
    */
   resume(child: Child, message: string, against?: Child, asked: Partial<LaunchRequest> = {}): string[] {
     this.ready();
+    const { text: brief, stands } = this.withAnswer(message, asked.call, child);
     this.refuseBehindStop(child);
     if (!this.file(child)) throw new Error(`Nothing was sent. ${child.name} ended ahead of its first answer, so it has no session to go on in. Start a new subagent with the whole brief.`);
     if (against && against.state !== "done") throw new Error(`Nothing was sent. ${against.name} has no whole answer to hand on: it is ${against.state}.`);
     this.role(child.role);
-    this.refuseStopped(message);
-    this.modelOf(child);
+    const on = seatOf(child);
+    refuse(stands, familyOfRef(on.model));
+    this.allowed(child, on.model);
     const { ctx } = this.live();
     const { usable, near } = this.models(ctx);
     const { text = "", effort } = asked.model ? parseModelRequest(asked.model) : {};
     const other = [
-      ...(text && refOf(findModel(usable, text, ctx.model?.provider, near)) !== child.model ? [`on ${child.model}`] : []),
+      ...(text && refOf(findModel(usable, text, ctx.model?.provider, near)) !== on.model ? [`on ${on.model}`] : []),
       ...(asked.cwd && path.resolve(ctx.cwd, asked.cwd) !== child.cwd ? [`in ${child.cwd}`] : []),
       ...(asked.pair ? ["alone"] : []),
     ];
     if (other.length) throw new Error(`Nothing was sent. ${child.name} goes on ${other.join(" and ")}, as it was started. Start a new subagent for anything else.`);
     const kept = Object.entries({ role: [asked.role, child.role], level: [asked.thinking ?? effort, child.effort], name: [asked.name?.trim(), child.name] }).filter(([, [wish, has]]) => wish && wish !== has);
-    child.waiting.push(against ? `${message}\n\nThe answer of ${against.name}:\n${[inert(against.text ?? this.lastText(against)), receiptOf(against)].filter(Boolean).join("\n")}` : message);
+    child.waiting.push(against ? `${brief}\n\nThe answer of ${against.name}:\n${[inert(against.text ?? this.lastText(against)), receiptOf(against)].filter(Boolean).join("\n")}` : brief);
     this.enqueue([child], asked.call, asked.label);
     return kept.length ? [`${child.name} keeps what it was started with: ${kept.map(([what, [, has]]) => `${what} ${has}`).join(", ")}.`] : [];
   }
@@ -539,28 +623,32 @@ export class Manager {
 
   /** Delivers a message by whatever way the child's state allows, and says which it was. */
   async send(child: Child, message: string, now: boolean, call?: string): Promise<{ became: Became; words: string }> {
-    this.refuseStopped(message);
-    if (child.state === "queued") {
-      this.modelOf(child);
-      child.waiting.push(message);
+    const waits = child.state === "queued";
+    const { text, stands } = this.withAnswer(message, call, waits ? undefined : child);
+    refuse(stands, waits ? familyOfRef(seatOf(child).model) : undefined);
+    if (waits) {
+      this.allowed(child, seatOf(child).model);
+      child.waiting.push(text);
       return { became: "brief", words: `${child.name} has not started yet. The message is added to its brief.` };
     }
     if (child.pass) {
       this.refuseBehindStop(child);
       const onRead = (): void => {
-        if (child.pass?.stopped === undefined) child.said = [...(child.said ?? []), digest(message)];
+        child.said = [...(child.said ?? []), digest(text)];
+        child.stops = withStops(child.stops, stands);
       };
-      const became = now ? await child.pass.interrupt(message, onRead) : await child.pass.steer(message, onRead);
+      const became = now ? await child.pass.interrupt(text, onRead) : await child.pass.steer(text, onRead);
       if (became === "taken") return { became, words: `An extension of ${child.name}'s session took the message for itself, so its model does not get it.` };
       if (became === "read") {
         this.save(child);
         return { became, words: now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.` };
       }
       await child.ended;
+      this.refuseBehindStop(child);
       // Another message can have started the next pass by now.
-      return this.send(child, message, now, call);
+      return this.send(child, text, now, call);
     }
-    this.resume(child, message, undefined, call === undefined ? {} : { call });
+    this.resume(child, text, undefined, call === undefined ? {} : { call });
     return { became: "resumed", words: `${child.name} had finished. It goes on in its session with the message, and its result will arrive as a message.` };
   }
 
@@ -680,9 +768,10 @@ export class Manager {
     if (mixed) lines.push(mixed);
     if (child.state === "failed" || child.state === "stopped") {
       const end = `It ${child.state === "failed" ? "failed" : "was stopped"}: ${child.error ?? "no reason recorded"}.`;
-      // Behind a provider's stop a message would ask for the stopped request again.
+      const stop = standsIn(child);
       const next = file ? "A message to it continues its session." : "It has no session to go on in. Start a new subagent with the whole brief.";
-      lines.push(child.stop === undefined ? `${end} ${next}` : end);
+      if (child.stop === undefined) lines.push(`${end} ${next}`);
+      else lines.push(end, ...(stop ? [step(stop, child.stops ?? [])] : []));
     }
     if (child.faults) lines.push(child.faults);
     const text = active(child) ? "" : (child.text ?? this.lastText(child));
@@ -707,7 +796,10 @@ export class Manager {
         const { message } = JSON.parse(line) as { message?: { role?: string; content?: Array<{ type: string; text?: string }> } };
         const text = message?.role === "assistant" ? (message.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n").trim() : "";
         if (text) return text;
-      } catch {}
+      } catch {
+        // A killed process can leave a partial line.
+        continue;
+      }
     }
     return "";
   }
@@ -730,12 +822,14 @@ export class Manager {
    * Picks a model and a level. A model named in the call wins over every other wish; without one, the first usable model outside `avoid` is taken.
    * `must` or a named author makes a missing second family an error. A role that only prefers another family falls back to the session's model.
    */
-  private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext, avoid: ReadonlySet<string>, must = avoid.size > 0): Choice {
+  private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext, stands: readonly Standing[], avoid: ReadonlySet<string>, must = avoid.size > 0): Choice {
     const notes: string[] = [];
     const { usable, near } = this.models(ctx);
     const own = this.config.roles[role.name];
     const provider = ctx.model?.provider;
-    const outside = avoid.size === 0 && role.family === "other" && ctx.model ? new Set([familyOf(ctx.model)]) : avoid;
+    const second = avoid.size === 0 && role.family === "other" && ctx.model ? new Set([familyOf(ctx.model)]) : avoid;
+    const stoppers = new Set(stands.map(({ by }) => by));
+    const outside = new Set([...second, ...stoppers]);
     // Only the user chooses a provider. Without his list, a model of another one's role file is looked for at the session's provider, whatever provider it names.
     const held = near && !role.ofUser;
     const open = held ? usable.filter((m) => m.provider === provider) : usable;
@@ -749,6 +843,7 @@ export class Manager {
       model = findModel(usable, asked.text, provider, near);
       suffix = asked.effort;
       by = asked.text;
+      refuse(stands, familyOf(model));
       if (avoid.has(familyOf(model))) notes.push(`It runs on the author's own family, ${familyOf(model)}, as asked.`);
     } else {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
@@ -762,9 +857,14 @@ export class Manager {
         model = usable.find((m) => !outside.has(familyOf(m)) && (!near || m.provider === provider));
         if (model && names.length) notes.push(`None of the role's models is usable here, so it runs on ${refOf(model)}, for another model family.`);
       }
-      if (!model && must) throw new Error(`No model outside the family ${[...avoid].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`);
+      const home = ctx.model as AnyModel | undefined;
+      if (!model && (must || (home && stoppers.has(familyOf(home))))) {
+        const none = `No model outside the family ${[...outside].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`;
+        throw stands[0] ? new StoppedBrief(stands[0], stands, `${none} Report the stop.`) : new Error(none);
+      }
+      if (stoppers.size) notes.push(`The provider ${[...stoppers].join(" and ")} stopped this same brief, so it runs at another one.`);
       if (!model) {
-        model = ctx.model as AnyModel | undefined;
+        model = home;
         if (!model) throw new Error("No model is selected.");
         if (names.length) notes.push(near ? `None of the role's models is there at ${model.provider}, so it runs on this session's model. For another provider, name it in the call as provider/model or list its models in enabledModels.` : `None of the role's models is usable here, so it runs on this session's model.`);
       }
@@ -774,7 +874,7 @@ export class Manager {
     const asked = (request.thinking as Effort | undefined) ?? suffix ?? configured ?? role.thinking ?? (ctx.thinkingLevel as Effort | undefined) ?? "medium";
     const { level, asked: lowered } = chooseEffort(model, asked);
     if (lowered) notes.push(`${model.id} has no level ${lowered}; it runs at ${level}.`);
-    const apart = [...outside].filter((family) => family !== familyOf(model));
+    const apart = [...second].filter((family) => family !== familyOf(model));
     return { apart, model, effort: level, notes, named: by.toLowerCase().startsWith(`${model.provider.toLowerCase()}/`) };
   }
 
@@ -799,17 +899,26 @@ export class Manager {
     return model;
   }
 
+  private allowed(child: Child, ref: string): AnyModel {
+    // Behind a stop or a throttle a guard in the child goes on to a model of its own order, which the user's list can lack. The child's requests go there
+    // already. So a message may too, at the provider of the model that the child was started on and while the session may use that one.
+    const { ctx } = this.live();
+    const [provider, id] = [ref.slice(0, ref.indexOf("/")), ref.slice(ref.indexOf("/") + 1)];
+    const listed = this.models(ctx).usable.some((m) => refOf(m) === ref);
+    const moved = ref !== child.model && !listed && refOf(this.modelOf(child)).startsWith(`${provider}/`) ? ctx.modelRegistry.find(provider, id) : undefined;
+    return (moved as AnyModel | undefined) ?? this.modelOf(child, ref);
+  }
+
   /** Why nothing may go to `there`, where the child says that its model is. During a reload the answer waits until the session is back. */
-  private async refusal(child: Child, there: Place | undefined): Promise<string | undefined> {
+  private async refusal(child: Child, there: Place | undefined, message?: string): Promise<string | undefined> {
     while (!this.pi) await new Promise<void>((resolve) => void this.owed.push(() => resolve()));
     if (!there) return `${child.name} has no model.`;
     const ref = `${there.provider}/${there.id}`;
+    const stops: Stop[] = [...(child.stops ?? []), ...(message === undefined ? [] : this.standing(message))];
+    const stop = holding(stops, familyOf(there));
+    if (stop) return `The provider stopped what ${child.name} would send to ${ref} (${inert(stop.words)}). ${step(stop, stops)}`;
     try {
-      // Behind a stop or a throttle a guard in the child goes on to a model of its own order, which the user's list can lack. The child's requests go there
-      // already. So a message may too, at the provider of the model that the child was started on and while the session may use that one.
-      const listed = this.models(this.live().ctx).usable.some((m) => refOf(m) === ref);
-      const moved = ref !== child.model && !listed && refOf(this.modelOf(child)).startsWith(`${there.provider}/`) ? this.live().ctx.modelRegistry.find(there.provider, there.id) : undefined;
-      if (((moved as AnyModel | undefined) ?? this.modelOf(child, ref)).baseUrl === there.baseUrl) return undefined;
+      if (this.allowed(child, ref).baseUrl === there.baseUrl) return undefined;
     } catch {
       return `${child.name} runs on ${ref}, and this session cannot use that model now.`;
     }
@@ -853,7 +962,8 @@ export class Manager {
       delete child.receipt;
     }
     for (const child of children) {
-      const { id, name, role, label, model, effort, cwd, dir } = child;
+      const { id, name, role, label, cwd, dir } = child;
+      const { model, effort } = seatOf(child);
       const file = this.file(child);
       const begun: Begun = { id, name, role, label, model, effort, cwd, dir, ...(file === undefined ? {} : { sessionFile: file }), pass: refTo(child).pass, task: child.waiting.join("\n\n"), ...(call === undefined ? {} : { call }) };
       pi.events.emit(BEGUN_EVENT, begun);
@@ -877,23 +987,24 @@ export class Manager {
     child.passes += 1;
     child.startedAt = Date.now();
     delete child.text;
-    delete child.freed;
     child.part = [this.sizeOf(child)];
-    child.behind = child.stop === undefined ? undefined : [...(child.brief ?? []), ...(child.said ?? [])];
     try {
       // Several messages go out as one text, so that counts beside each of them.
       const texts = [...new Set([...messages, messages.join("\n\n")])];
+      const on = seatOf(child);
       // While it stood in line, the provider can have stopped the same brief in another child.
-      for (const text of texts) this.refuseStopped(text);
+      const stands = texts.flatMap((text) => this.standing(text));
+      refuse(stands, familyOfRef(on.model));
       this.ready();
-      this.modelOf(child);
-      // A message to a child behind its stop is not what the provider stopped, so another child may still get it.
-      if (child.stop === undefined || !child.brief) [child.brief, child.said] = child.passes === 1 ? [texts.map(digest), []] : [[], texts.map(digest)];
+      this.allowed(child, on.model);
+      const unanswered = child.stop === undefined ? [] : textsOf(child);
+      [child.brief, child.said] = child.passes === 1 ? [texts.map(digest), []] : [[], [...unanswered, ...texts.map(digest)]];
+      child.stops = withStops(child.stops, stands);
       this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });
-      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), () => void (child.said = []), () => this.heed(child));
+      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), (message, through) => follow(child, message, through), () => this.heed(child));
     } catch (error) {
-      if (error instanceof StoppedBrief) child.stop = error.stop;
+      if (error instanceof StoppedBrief && child.passes === 1) [child.stop, child.stops] = [error.stop, []];
       queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
     }
   }
@@ -901,7 +1012,8 @@ export class Manager {
   private launchOf(child: Child, pi: ExtensionAPI, ctx: ExtensionContext): Launch {
     const role = this.role(child.role);
     const plan = planTools(role, pi);
-    const args = ["--mode", "rpc", "--session-dir", child.dir, "--session-id", child.id, "--model", child.model, "--thinking", child.effort];
+    const on = seatOf(child);
+    const args = ["--mode", "rpc", "--session-dir", child.dir, "--session-id", child.id, "--model", on.model, "--thinking", on.effort];
     // Without a list in the settings a child loads what this session loads: what it was given on its command line, and what pi finds unless it was told not to look.
     const given = GIVEN ?? givenBy([]);
     const listed = this.config.extensions === "all" ? given.files : [...this.config.extensions, ...plan.extensions];
@@ -931,8 +1043,9 @@ export class Manager {
     const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     // An extension of the child may move it to another model at a fault, and it reads its order from this name.
     // Children that a check starts work for its answer, so they keep the order that it was given.
-    if (child.apart) Object.assign(env, { [ORDER_ENV]: orderApart(process.env[ORDER_ENV] ?? this.hostOrder(ctx), child.apart) });
-    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there) => this.refusal(child, there), passOn: (report) => this.onReceipt(report), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000, ...(child.stop === undefined ? {} : { stop: child.stop }) };
+    const out = [...(child.apart ?? []), ...(child.stops ?? []).filter(({ kind }) => kind !== "over").map(({ by }) => by)];
+    if (out.length) Object.assign(env, { [ORDER_ENV]: orderApart(process.env[ORDER_ENV] ?? this.hostOrder(ctx), out) });
+    return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there, message) => this.refusal(child, there, message), passOn: (report) => this.onReceipt(report), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000 };
   }
 
   /** The order of models that the user's own extensions keep beside them, or undefined where no such file reads. */
@@ -961,17 +1074,11 @@ export class Manager {
     child.turns = pass?.spent.turns ?? turns;
     const ran = pass ? actual(child, pass) : ranOn(child);
     if (pass) {
-      if (outcome.stop !== undefined) child.stop = outcome.stop;
-      else {
-        delete child.stop;
-        if (child.behind) child.freed = child.behind;
-      }
       child.ran = ran;
       child.by = joined(child.by, pass.progress.by);
       child.faults = [pass.faults, outcome.note].filter(Boolean).join("\n");
       const receipt = pass.receipts.text(child.cwd, outcome.text);
       if (receipt !== undefined) child.receipt = receipt;
-      child.part = [child.part?.[0] ?? 0, this.sizeOf(child)];
       child.spent.turns += pass.spent.turns;
       addUsage(child.spent.usage, pass.spent.usage);
       const { model } = ran;
@@ -980,6 +1087,7 @@ export class Manager {
       const { usage } = pass.spent;
       if (pass.spent.turns) this.write((pi) => pi.appendUsage({ kind: "subagent", provider: model.slice(0, slash), model: model.slice(slash + 1), usage, note: child.name }));
     }
+    child.part = [child.part?.[0] ?? 0, this.sizeOf(child)];
     if (outcome.error) child.error = afterStop(outcome.error, child.stop);
     this.save(child);
     const sessionFile = this.file(child);
