@@ -155,6 +155,40 @@ test("a stopped summary stands on record also where the session is killed ahead 
   await s.stop();
 });
 
+test("a stop in a child's process holds the session that had it and its forks, and no other session", { timeout: 90_000 }, async (t) => {
+  const s = Session.start({ env: { PI_SUBAGENTS_DEPTH: "1" } });
+  t.after(() => s.child.kill("SIGKILL"));
+  const state = async () => (await s.rpc({ type: "get_state" })).data;
+  const ends = [];
+  const ask = async (text) => {
+    const before = s.requests(1).length;
+    await s.prompt({ text });
+    await s.idle();
+    ends.push([text, s.records.findLast((r) => r.type === "message_end" && r.message.role === "assistant").message.stopReason, s.requests(1).length - before]);
+  };
+  await ask("first");
+  await s.prompt({ error: STOP });
+  await s.idle();
+  const { sessionFile, sessionId } = await state();
+  await ask("held");
+  await s.rpc({ type: "new_session" });
+  assert.notEqual((await state()).sessionId, sessionId);
+  await ask("unrelated");
+  await s.rpc({ type: "switch_session", sessionPath: sessionFile });
+  await ask("back");
+  const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
+  await s.rpc({ type: "fork", entryId: messages[1].entryId });
+  await ask("fork ahead of the stop");
+  const fork = (await state()).sessionFile;
+  await s.rpc({ type: "new_session" });
+  await ask("unrelated again");
+  await s.rpc({ type: "switch_session", sessionPath: fork });
+  await ask("the fork again");
+  assert.deepEqual(ends, [["first", "stop", 1], ["held", "aborted", 0], ["unrelated", "stop", 1], ["back", "aborted", 0], ["fork ahead of the stop", "aborted", 0], ["unrelated again", "stop", 1], ["the fork again", "aborted", 0]]);
+  s.broken = ["error", "aborted", "aborted", "aborted", "aborted"];
+  await s.stop();
+});
+
 test("each request that pi can send for a stopped child asks first, and a reload keeps the stops", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-ways-"));
   const given = { PI_SUBAGENTS_DEPTH: "1", PI_CODING_AGENT_DIR: dir, PI_SUBAGENTS_STOPS: `kid ${JSON.stringify([{ by: "anthropic", kind: "filter", words: "", of: [] }])}` };

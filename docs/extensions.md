@@ -16,7 +16,8 @@ An extension can meet this one on `pi.events`:
 The results of the three `Agent` tools and the message `subagents-notice` name their children in `details.children`, each
 with id, name, state and pass. On `steer_subagent`, `details.became` is `read`, `brief`, `resumed`, `taken` or `stopped`. A
 child's environment has the id of the session that started it in `PI_SUBAGENT_PARENT_SESSION`. The first line of a new
-child's session file has the path of that session's file, where it has one, in `parentSession`. By that a program that
+child's session file has the path of that session's file in `parentSession`. Where that session keeps no file, it is the path of a
+private one with its records of children alone, which goes when the session ends. By that a program that
 looks through session files tells the file of a child from yours. A session that you fork names one too.
 
 ## What a session keeps of a stop

@@ -7,7 +7,7 @@ import { Strip, describe, drawn, registerView } from "./view.ts";
 import { EFFORTS, type Effort, familyOf, isRouter } from "./models.ts";
 import { type Became, type Details, REPORT_KEY, type Report, STOPS_ENV, depth } from "./protocol.ts";
 import { keepReceipts } from "./receipts.ts";
-import { type Ended, type Stop, endOfSummary, holding, isWhole, makerFor, parted, stopIn, stopsAfter } from "./stops.ts";
+import { type Ended, type Stop, endOfSummary, holding, isWhole, makerFor, parted, stopIn, stopsAfter, withStop } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { isNested } from "./pass.ts";
 import { Waits } from "./waits.ts";
@@ -24,9 +24,29 @@ const HELD = Symbol.for("subagents.held");
 interface Slots {
   [PARKED]?: { version: number; manager: Manager; session?: string } | undefined;
   [LOADED]?: boolean;
-  [HELD]?: { stops: Stop[]; unanswered: boolean };
+  /** By the id of each session that this process had, in the order in which they were left. */
+  [HELD]?: Map<string, Held>;
 }
 const slots = globalThis as Slots;
+
+/** What a child's session knows of its stops, and the first entries of its history. A fork keeps those, so two sessions with one in common go back to the same history. */
+interface Held {
+  stops: Stop[];
+  unanswered: boolean;
+  roots: string[];
+}
+
+const rootsOf = ({ sessionManager }: ExtensionContext): string[] => sessionManager.getEntries().filter(({ parentId }) => !parentId).map(({ id }) => id);
+
+/** What holds in the session that starts: what this process knows of it and of each session with the same history. A fork belongs to the session ahead of it, also where it begins without an entry. */
+function heldIn(ctx: ExtensionContext, reason: string, given: Stop[]): Pick<Held, "stops" | "unanswered"> {
+  const all = [...(slots[HELD] ?? [])];
+  const [id, roots] = [ctx.sessionManager.getSessionId(), rootsOf(ctx)];
+  const related = all.filter(([other, held], i) => other === id || held.roots.some((root) => roots.includes(root)) || (reason === "fork" && i === all.length - 1)).map(([, held]) => held);
+  const own = slots[HELD]?.has(id) ? [] : given;
+  const stops = related.flatMap((held) => held.stops).reduce<Stop[]>((known, stop) => (stop.kind === "over" ? [...known.filter(({ by }) => by !== stop.by), stop] : withStop(known, stop)), own);
+  return { stops, unanswered: related.some(({ unanswered }) => unanswered) };
+}
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} });
 /** A result on children. Its details name each by id, since a later child can take the name. */
@@ -308,7 +328,12 @@ export default function subagents(pi: ExtensionAPI): void {
       const end = endOfSummary(said, asked);
       if (heard(end)) tell({ type: "summary", end });
     });
-    pi.on("session_shutdown", () => void (slots[HELD] = { stops, unanswered }));
+    pi.on("session_shutdown", (_event, ctx) => {
+      const held = (slots[HELD] ??= new Map<string, Held>());
+      const id = ctx.sessionManager.getSessionId();
+      held.delete(id);
+      held.set(id, { stops, unanswered, roots: rootsOf(ctx) });
+    });
   }
   if (level < manager.config.maxDepth) registerAgentTools(pi, manager, attend);
   registerWait(pi, waits);
@@ -318,8 +343,8 @@ export default function subagents(pi: ExtensionAPI): void {
     ui = ctx.ui;
     if (level > 0) {
       const [, id, known = "[]"] = /^(\S+) (.+)$/.exec(process.env[STOPS_ENV] ?? "") ?? [];
-      // A reload preserves `stops` and `unanswered`. A new process inherits the parent's stops only when the session IDs match.
-      ({ stops, unanswered } = slots[HELD] ?? { stops: id === ctx.sessionManager.getSessionId() ? (JSON.parse(known) as Stop[]) : [], unanswered: false });
+      // What the parent knows is about the session that it started alone.
+      ({ stops, unanswered } = heldIn(ctx, event.reason, id === ctx.sessionManager.getSessionId() ? (JSON.parse(known) as Stop[]) : []));
     }
     if (level === 0 && ctx.mode === "tui") {
       widget = new Strip(ctx.ui, () => ({

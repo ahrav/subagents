@@ -287,6 +287,8 @@ export class Manager {
   private owed: Array<(pi: ExtensionAPI) => void> = [];
   private ctx: ExtensionContext | undefined;
   private scratch: string | undefined;
+  /** The file with the records of a session that keeps none, and how many of them it has. */
+  private handed: { file: string; count: number } | undefined;
 
   constructor(agentDir: string) {
     this.agentDir = agentDir;
@@ -396,6 +398,41 @@ export class Manager {
   /** A folder that only the user can read and that goes when the session ends. It holds whole outputs of commands, and the sessions of children while the main session keeps none. */
   folder(): string {
     return (this.scratch ??= fs.mkdtempSync(path.join(os.tmpdir(), "subagents-")));
+  }
+
+  /**
+   * The file in which a child reads what this session has on record of its children: the session's own one, or where it keeps none a private one of the same form. That has the
+   * records of children alone, it grows with them, and it goes with the folder when the session ends.
+   */
+  private handOn(): string | undefined {
+    const { sessionManager } = this.live().ctx;
+    const own = sessionManager.getSessionFile();
+    // The path can be relative to this process, and the child can work in another folder.
+    if (own !== undefined) return path.resolve(own);
+    const file = path.join(this.folder(), `records-${sessionManager.getSessionId()}.jsonl`);
+    const records = sessionManager.getEntries().filter((entry) => entry.type === "custom" && [ENTRY, ANSWER].includes(entry.customType));
+    const lines = (some: readonly unknown[]): string => some.map((one) => `${JSON.stringify(one)}\n`).join("");
+    if (this.handed?.file === file && fs.existsSync(file)) fs.appendFileSync(file, lines(records.slice(this.handed.count)));
+    else {
+      // A child can read the file at any time, so it gets its name once it is whole.
+      fs.writeFileSync(`${file}.new`, lines([sessionManager.getHeader(), ...records]), { mode: 0o600 });
+      fs.renameSync(`${file}.new`, file);
+    }
+    this.handed = { file, count: records.length };
+    return file;
+  }
+
+  /** Puts a record into the session, and at once where the children of a session without a file read it. */
+  private record(type: string, data: unknown): void {
+    this.write((pi) => {
+      pi.appendEntry(type, data);
+      try {
+        this.handOn();
+      } catch {
+        // The next start writes the file anew, and no child starts where that fails.
+        this.handed = undefined;
+      }
+    });
   }
 
   roles(): Roles {
@@ -521,7 +558,7 @@ export class Manager {
       this.save(known);
     }
     const answer: Answer = { kind, said: says, of };
-    this.write((pi) => pi.appendEntry(ANSWER, answer));
+    this.record(ANSWER, answer);
     return { text: rest, stands: this.standing([wanted], child) };
   }
 
@@ -1056,10 +1093,9 @@ export class Manager {
     // This session's word on trust, a yes or a no, is for its own folder. For another one pi asks its list of trusted folders, as at the start of a session there.
     if (fs.realpathSync(ctx.cwd) === fs.realpathSync(child.cwd)) args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
-    const parentFile = ctx.sessionManager.getSessionFile();
-    // The path can be relative to this process, and the child can work in another folder.
+    const parentFile = this.handOn();
     const stops = (child.stops ?? []).filter(({ kind }) => kind !== "over").map(({ by, kind }) => ({ by, kind, words: "", of: [] }));
-    const env = { ...plan.env, [STOPS_ENV]: `${child.id} ${JSON.stringify(stops)}`, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    const env = { ...plan.env, [STOPS_ENV]: `${child.id} ${JSON.stringify(stops)}`, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${parentFile}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     // An extension of the child may move it to another model at a fault, and it reads its order from this name.
     // Children that a check starts work for its answer, so they keep the order that it was given.
     const out = [...(child.apart ?? []), ...stops.map(({ by }) => by)];
@@ -1148,7 +1184,7 @@ export class Manager {
 
   private save(child: Child): void {
     const entry = saved(child);
-    this.write((pi) => pi.appendEntry(ENTRY, entry));
+    this.record(ENTRY, entry);
   }
 
   /** Runs a write now, or when the session is back from a reload. */

@@ -99,7 +99,7 @@ What a child writes through `bash` goes past this check, and so does a child who
 ## Sessions and reloads
 
 - **Where they lie.** Children keep their sessions beside yours. If yours keeps no file, theirs lie in a temporary folder
-  until you quit.
+  until you quit, and so do your session's records of them, which they read.
 - **`/reload`** leaves children running, except where it brings another version of this package that cannot take them
   over: they end then, and the session hears of it. A result that has not arrived yet arrives behind the reload, whichever
   later version comes. Where one process holds several sessions, each gets what is its own. A child that ends in the middle of such a reload counts as stopped, and its last words come with the
