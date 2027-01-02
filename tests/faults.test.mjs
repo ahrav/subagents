@@ -17,8 +17,8 @@ test("each ordinary fault holds nothing back, and pi sends its request as often 
   }
 });
 
-/** The first fault of each class. A class has one number of tries and one set of fields, which pass from the child to its parent. */
-const shown = [...Map.groupBy(faults, ({ tries, asks, end }) => [tries, asks, ...Object.keys(end).sort()].join()).values()].map(([first]) => first);
+/** The first fault of each class. A class has one number of tries, one typed stop reason and one set of fields, which pass from the child to its parent. */
+const shown = [...Map.groupBy(faults, ({ tries, asks, end }) => [tries, asks, end.rawStopReason, ...Object.keys(end).sort()].join()).values()].map(([first]) => first);
 
 await run("behind an ordinary fault a child tries again as pi does, and the same brief goes out again", { config: { maxConcurrent: 4 } }, async (s) => {
   const briefs = shown.map(({ end: { errorMessage = "", ...fields } }, i) => `fault-${i}.\n${script({ error: errorMessage, fields })}`);
