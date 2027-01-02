@@ -10,7 +10,7 @@ import { JsonlReader } from "./jsonl.ts";
 import { type Launch, type Outcome, Pass, type Place, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
-import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, isOf, isRouter, ladderOrder, makerOf, orderApart, parseModelRequest, refOf } from "./models.ts";
+import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, isOf, isRouter, ladderOrder, makerOf, namesOf, orderApart, parseModelRequest, refOf } from "./models.ts";
 import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, type RoleDirs, ROLES_EVENT, type Report, STOPS_ENV, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
 import { type Ended as AnswerEnd, type Stop, endOf, holding, isWhole, makerFor, parted, saidToBe, stepBehind, stopIn, stopsAfter, withStop } from "./stops.ts";
@@ -62,7 +62,7 @@ export interface Saved {
   part?: [from: number, to?: number];
   /** The id of the child that works on the same brief on another model family. */
   twin?: string;
-  /** The model families that this child was started to stay outside of: the author's, or that of its twin. */
+  /** The families that this child was started to stay outside of, and their makers behind `maker:`: the author's, or that of its twin. */
   apart?: string[];
   /** How many whole answers each model gave, over all passes. */
   by?: Record<string, number>;
@@ -259,11 +259,8 @@ function seatOf(child: Saved): { model: string; effort: string } {
   return ran && holding(stops, familyOfRef(model)) && !holding(stops, familyOfRef(ran.model)) ? ran : child;
 }
 
-/**
- * The family and the maker of the model that gave the child's answer. One that was stopped has none, and its session file can hold a pass of another branch, so for that
- * child each model that answered counts.
- */
-const familiesOf = (child: Child, names = [familyOf, makerOf]): string[] => [ranOn(child).model, ...(child.state === "stopped" ? Object.keys(child.by ?? {}) : [])].flatMap((ref) => names.map((name) => name(modelIn(ref))));
+/** The model that gave the child's answer. One that was stopped has none, and its session file can hold a pass of another branch, so for that child each model that answered counts. */
+const answeredBy = (child: Child): { id: string }[] => [ranOn(child).model, ...(child.state === "stopped" ? Object.keys(child.by ?? {}) : [])].map(modelIn);
 
 /** Keeps the head and the tail of a long answer and says where the whole of it is. */
 export function shorten(text: string, chars: number, where: string): string {
@@ -537,12 +534,12 @@ export class Manager {
     const cwd = path.resolve(ctx.cwd, request.cwd ?? ".");
     if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`cwd ${cwd} is not a directory.`);
     const author = request.against ? this.find(request.against) : undefined;
-    const avoid = new Set(author ? familiesOf(author) : []);
+    const avoid = new Set(author ? answeredBy(author).flatMap(namesOf) : []);
     const first = this.choose(request, role, ctx, stands, avoid);
     const choices = [first];
     if (request.pair) {
       const { model: _named, ...rest } = request;
-      choices.push(this.choose(rest, role, ctx, stands, new Set([...avoid, familyOf(first.model), makerOf(first.model)]), true));
+      choices.push(this.choose(rest, role, ctx, stands, new Set([...avoid, ...namesOf(first.model)]), true));
     }
     // The name stands in results and in other text for the model.
     const base = inert(request.name?.trim() ?? "") || this.freeName(role.name);
@@ -560,8 +557,8 @@ export class Manager {
     const dir = ctx.sessionManager.getSessionFile() ? path.join(ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId()) : this.folder();
     const taken = (id: string): boolean => this.children.has(id) || this.byName.has(id) || names.includes(id);
     const children = choices.map(({ apart, model, effort, named }, i): Child => {
-      const others = choices.filter((_, k) => k !== i).flatMap((c) => [familyOf(c.model), makerOf(c.model)]);
-      const outside = [...new Set([...apart, ...others])].filter((family) => family !== familyOf(model) && family !== makerOf(model));
+      const others = choices.filter((_, k) => k !== i).flatMap((c) => namesOf(c.model));
+      const outside = [...new Set([...apart, ...others])].filter((name) => !namesOf(model).includes(name));
       return {
         id: freeId(dir, taken),
         name: names[i] ?? base,
@@ -851,7 +848,7 @@ export class Manager {
       by = asked.text;
       refuse(stands, makerFor(model, stands));
       const maker = makerOf(model);
-      if (request.against && familiesOf(this.find(request.against), [makerOf]).includes(maker)) throw new Error(`No subagent was started. ${refOf(model)} is of the family ${maker}, and so is the author "${inert(request.against)}", so this would be no check by a second family. Name a model of another family, or name none, and Agent takes one where this session has one.`);
+      if (request.against && answeredBy(this.find(request.against)).some((model) => makerOf(model) === maker)) throw new Error(`No subagent was started. ${refOf(model)} is of the family ${maker}, and so is the author "${inert(request.against)}", so this would be no check by a second family. Name a model of another family, or name none, and Agent takes one where this session has one.`);
     } else {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
       const mine = own?.model ? firstModel(usable, [own.model], provider, outside, near) : undefined;
@@ -866,7 +863,7 @@ export class Manager {
       }
       const home = ctx.model as AnyModel | undefined;
       if (!model && (must || (home && stoppers.has(makerFor(home, stands))))) {
-        const none = `No model outside the family ${[...outside].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`;
+        const none = `No model outside the family ${[...new Set([...outside].map((name) => name.replace(/^maker:/, "")))].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`;
         const one = stands.find(({ kind }) => kind === "filter");
         throw one ? new StoppedBrief(one, stands, `${none} Report the stop.`) : new Error(none);
       }
@@ -882,7 +879,7 @@ export class Manager {
     const asked = (request.thinking as Effort | undefined) ?? suffix ?? configured ?? role.thinking ?? (ctx.thinkingLevel as Effort | undefined) ?? "medium";
     const { level, asked: lowered } = chooseEffort(model, asked);
     if (lowered) notes.push(`${model.id} has no level ${lowered}; it runs at ${level}.`);
-    const apart = [...second].filter((family) => family !== familyOf(model) && family !== makerOf(model));
+    const apart = [...second].filter((name) => !namesOf(model).includes(name));
     return { apart, model, effort: level, notes, named: by.toLowerCase().startsWith(`${model.provider.toLowerCase()}/`) };
   }
 

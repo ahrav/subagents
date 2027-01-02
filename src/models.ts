@@ -66,8 +66,10 @@ export function makerOf(model: Pick<AnyModel, "id">): string {
   return MAKERS.find(([pattern]) => pattern.test(id))?.[1] ?? familyOf({ id });
 }
 
-/** Whether one of `names` is the family of a model or its maker. */
-export const isOf = (model: Pick<AnyModel, "id">, names: ReadonlySet<string>): boolean => names.has(familyOf(model)) || names.has(makerOf(model));
+/** The names by which a check stays outside of a model: its family, and its maker with a sign ahead, since a maker can have the name of another model's family. */
+export const namesOf = (model: Pick<AnyModel, "id">): string[] => [familyOf(model), `maker:${makerOf(model)}`];
+
+export const isOf = (model: Pick<AnyModel, "id">, names: ReadonlySet<string>): boolean => namesOf(model).some((name) => names.has(name));
 
 export const isRouter = ({ api }: { api?: string }): boolean => api === "pi-virtual";
 
