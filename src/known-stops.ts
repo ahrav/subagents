@@ -18,5 +18,8 @@ export const DECLINES: readonly string[] = [
   "Provider stopped with: refusal", "Provider finish_reason: refusal", "it ended with the stop reason refusal",
 ];
 
+/** Z.ai documents `1301`, and MiniMax documents `1026` and `1027`. Each code indicates a content decision. */
+export const JUDGED: readonly string[] = ["1301", "1026", "1027"];
+
 /** Lines of an end whose cause nobody can tell, a stop or a lost connection. */
 export const UNTOLD: readonly string[] = ["Bedrock stream ended without a stop reason"];

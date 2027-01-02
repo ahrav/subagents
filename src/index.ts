@@ -4,10 +4,10 @@ import { Type } from "typebox";
 import { installLadder } from "./ladder.ts";
 import { type Child, Manager, refTo } from "./manager.ts";
 import { Strip, describe, drawn, registerView } from "./view.ts";
-import { EFFORTS, type Effort, familyOf } from "./models.ts";
-import { type Became, type Details, REPORT_KEY, type Report, depth } from "./protocol.ts";
+import { EFFORTS, type Effort, familyOf, isRouter } from "./models.ts";
+import { type Became, type Details, REPORT_KEY, type Report, STOPS_ENV, depth } from "./protocol.ts";
 import { keepReceipts } from "./receipts.ts";
-import { type Ended, type Stop, holding, isWhole, parted, stopIn, stopsAfter } from "./stops.ts";
+import { type Ended, type Stop, endOfSummary, holding, isWhole, makerFor, parted, stopIn, stopsAfter } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { isNested } from "./pass.ts";
 import { Waits } from "./waits.ts";
@@ -19,10 +19,12 @@ const PARKED_VERSION = 6;
 const PARKED_MS = 10 * 60_000;
 const PARKED = Symbol.for("subagents.parked");
 const LOADED = Symbol.for("subagents.loaded");
+const HELD = Symbol.for("subagents.held");
 
 interface Slots {
   [PARKED]?: { version: number; manager: Manager; session?: string } | undefined;
   [LOADED]?: boolean;
+  [HELD]?: { stops: Stop[]; unanswered: boolean };
 }
 const slots = globalThis as Slots;
 
@@ -274,24 +276,39 @@ export default function subagents(pi: ExtensionAPI): void {
   const held = ({ mode, model }: ExtensionContext): Stop | undefined => {
     const maker = model && familyOf(model);
     if (maker === undefined || (level === 0 && mode !== "print" && mode !== "json")) return undefined;
-    return holding(level > 0 ? stops : stops.filter(({ by }) => by === maker), maker);
+    return level > 0 ? holding(stops, makerFor(model!, stops)) : holding(stops.filter(({ by }) => by === maker), maker);
   };
   const stopped = (ctx: ExtensionContext): boolean => (level > 0 && unanswered) || held(ctx) !== undefined;
-  pi.on("message_end", ({ message }) => {
-    if (message.role !== "assistant") return;
-    const stop = stopIn(message as Ended);
-    stops = stopsAfter(stops, message as Ended, [], stop);
-    unanswered = stop !== undefined || (unanswered && !isWhole(message as Ended));
-  });
+  const heard = (message: Ended): boolean => {
+    const stop = stopIn(message);
+    stops = stopsAfter(stops, message, [], stop);
+    unanswered = stop !== undefined || (unanswered && !isWhole(message));
+    return stop !== undefined;
+  };
+  pi.on("message_end", ({ message }) => void (message.role === "assistant" && heard(message as Ended)));
   pi.on("agent_end", ({ messages }, ctx) => {
     const [last, stop] = [messages.at(-1), held(ctx)];
     // Behind a filter's stop another extension may still change the model ahead of its next request.
     if (stop && last?.role === "assistant" && (isRetryableAssistantError(last) || (level > 0 && stop.kind !== "filter"))) ctx.abort();
   });
   if (level > 0) {
-    // This comes right ahead of each request, whatever asks for it, and behind each change of the model. A summary of the record is a request of its own.
+    const cancels = (_event: unknown, ctx: ExtensionContext) => (held(ctx) ? { cancel: true } : undefined);
+    // A router can ask its own models between `turn_start` and `context`.
+    pi.on("turn_start", (_event, ctx) => void (ctx.model && isRouter(ctx.model) && held(ctx) && ctx.abort()));
+    // `context` fires just before each request, after any model change.
     pi.on("context", (_event, ctx) => void (held(ctx) && ctx.abort()));
-    pi.on("session_before_compact", (_event, ctx) => (held(ctx) ? { cancel: true } : undefined));
+    // Another extension can change the model before `session_compact_failed` fires.
+    let asked: ExtensionContext["model"];
+    pi.on("session_before_compact", (event, ctx) => ((asked = ctx.model), cancels(event, ctx)));
+    pi.on("session_before_tree", ({ preparation }, ctx) => (preparation.userWantsSummary ? cancels(preparation, ctx) : undefined));
+    pi.on("cache_warming_decision", (_event, ctx) => (held(ctx) ? { action: "stop" as const } : undefined));
+    pi.on("session_compact_failed", ({ errorMessage = "" }) => {
+      const said = /^[\w -]+ failed: (?:Turn prefix s|S)ummarization failed: ([^]+)$/.exec(errorMessage)?.[1];
+      if (said === undefined || !asked) return;
+      const end = endOfSummary(said, asked);
+      if (heard(end)) tell({ type: "summary", end });
+    });
+    pi.on("session_shutdown", () => void (slots[HELD] = { stops, unanswered }));
   }
   if (level < manager.config.maxDepth) registerAgentTools(pi, manager, attend);
   registerWait(pi, waits);
@@ -299,9 +316,11 @@ export default function subagents(pi: ExtensionAPI): void {
 
   pi.on("session_start", (event, ctx) => {
     ui = ctx.ui;
-    // A filter's stop in an earlier pass holds in this one too. On each other stop the sender has spoken by now.
-    const before = level > 0 ? ctx.sessionManager.getBranch().flatMap((entry) => (entry.type === "message" && entry.message.role === "assistant" ? [entry.message as Ended] : [])) : [];
-    stops = before.reduce((all, message) => stopsAfter(all, message, []), stops).filter(({ kind }) => kind === "filter");
+    if (level > 0) {
+      const [, id, known = "[]"] = /^(\S+) (.+)$/.exec(process.env[STOPS_ENV] ?? "") ?? [];
+      // A reload preserves `stops` and `unanswered`. A new process inherits the parent's stops only when the session IDs match.
+      ({ stops, unanswered } = slots[HELD] ?? { stops: id === ctx.sessionManager.getSessionId() ? (JSON.parse(known) as Stop[]) : [], unanswered: false });
+    }
     if (level === 0 && ctx.mode === "tui") {
       widget = new Strip(ctx.ui, () => ({
         children: manager.list(),

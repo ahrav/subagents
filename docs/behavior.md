@@ -74,7 +74,7 @@ What a child writes through `bash` goes past this check, and so does a child who
   | A harm that the provider names, such as weapons or fraud, also beside a filter's code or in a field of the answer | Goes to no model |
   | Any other end that reads as a stop, and a reason, a category or a code that nobody knows | Goes to no model until you say what the end was |
   | The model's own decline, in words known as one | Goes out to any model. It is no stop of a provider |
-  | A throttle, an outage, a lost connection or another ordinary fault | Goes out to any model. pi has tried it again in the child |
+  | A throttle, an outage, a lost connection or another ordinary fault | Goes out to any model. Where pi takes the fault for a passing one, the child has tried again first |
 
   The provider is the maker of the model, whichever host serves it. Where the call names no model, `Agent` takes the
   next one of another provider. While the stopped child is still being sent again, a call with its brief is refused.
@@ -89,7 +89,8 @@ What a child writes through `bash` goes past this check, and so does a child who
 - **A child behind a stop gives its result at once.** A `wait_for` of it and its own subagents end with it. pi does not try
   such a request again in a child, also where the words read as a throttle. Behind a content filter or a cyber policy an
   extension of the child can take it on to another provider. Behind a harm, and behind an end that nobody can name, no
-  request that an extension asks for goes out.
+  request that an extension asks for goes out. When a provider stops the summary that pi asks for at a full context, the
+  result says so, and the child counts as stopped there.
 - **An extension throws in a child.** The result names it. When a child's process ends badly behind a whole answer, the
   child is done and the result says how the process ended.
 - **Rate limits.** After three in ten minutes a child goes one effort level down, to `high` at the lowest. It goes up

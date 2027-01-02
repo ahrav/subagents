@@ -104,19 +104,51 @@ test("what a field or a note says counts ahead of words that read as an ordinary
     ],
     unknown: [
       [undefined, { category: "regulated_advice" }], ["Bad Request", { category: "armes à feu" }], ["Bad Request", { categories: ["regulated_advice"] }], ["Bad Request", { category: { name: "暴力" } }], ["429 Too many requests", { category: "regulated_advice" }],
-      ["Bad Request", { code: "a_new_code" }], ["Bad Request", { code: 1301 }], ["Bad Request", failure({ errorCode: "ANewException" })], ["Bad Request", { finishReason: "SAFETY" }], ["Bad Request", { promptFeedback: { blockReason: "OTHER" } }],
+      ["Bad Request", { code: "a_new_code" }], ["Bad Request", { code: 1301 }], ["Bad Request", failure({ errorCode: "ContentPolicyViolationException" })], ["Bad Request", { finishReason: "SAFETY" }], ["Bad Request", { promptFeedback: { blockReason: "OTHER" } }],
       // pi gives its note in one form alone, so a code in any other proves nothing.
       ...[{ details: { errorCode: "content_filtered" } }, { errorCode: "content_filtered" }, [{ type: "bedrock_response_failure", details: { errorCode: "content_filtered" } }], [{ type: "x", timestamp: 1, details: { errorCode: "content_filtered" } }]].map((diagnostics) => [STOP, { diagnostics }]),
     ],
     filter: [[STOP, failure({ status: 400, errorCode: "content_filtered" })]],
     undefined: [
-      ["Bad Request", { category: null, fraud: false }], ["Bad Request", { category: "none" }], ["Bad Request", { categories: { violence: false, hate: 0 } }], ["Bad Request", { code: "invalid_request_error", statusCode: 400, exitCode: 1 }], ["Bad Request", failure({ errorCode: "AccessDeniedException" })],
+      ["Bad Request", { category: null, fraud: false }], ["Bad Request", { category: "none" }], ["Bad Request", { categories: { violence: false, hate: 0 } }], ["Bad Request", { code: "invalid_request_error", statusCode: 400, exitCode: 1 }], ["Bad Request", failure({ errorCode: "AccessDeniedException" })], ["Bad Request", failure({ errorCode: "ANewException" })],
       ["Throttling error: Rate exceeded", failure({ errorCode: "ANewException" })], ["400 status code (no body)", { provider: "cerebras" }], ["Service unavailable: The service is busy", { error_category: "capacity" }], ["Bad Request", { stopDetails: { stopReason: "end_turn" } }],
       ["Validation error: too many tools", { diagnostics: [{ type: "bedrock_strict_tools_fallback", timestamp: 1, error: { message: "tools.0: \"weapons\" is not strict" }, details: { reason: "grammar_too_large" } }] }],
     ],
   };
   for (const [kind, ends] of Object.entries(kinds)) for (const [text, more] of ends) assert.equal(String(endOf({ ...error(text), ...more })?.kind), kind, `${text} ${JSON.stringify(more)}`);
   assert.equal(endOf({ stopReason: "error", category: "regulated_advice" }).words, '{"category":"regulated_advice"}', "the sender reads what there is");
+});
+
+test("an exception says by its type what failed, and a provider's body is read by its fields", () => {
+  const typed = (errorCode, status = 400) => ({ api: "bedrock-converse-stream", diagnostics: [{ type: "bedrock_response_failure", timestamp: 1, details: { status, errorCode } }] });
+  const bedrock = { api: "bedrock-converse-stream" };
+  const kinds = {
+    undefined: [
+      ["Internal server error: The guardrail service is not ready.", typed("InternalServerException", 500)], ["Internal server error: The guardrail service is not ready."], ["Throttling error: The guardrail service is busy under our usage policy.", typed("ThrottlingException", 429)],
+      ["BadCScoreException: Access is denied by the usage policy.", typed("BadCScoreException")], ["PackedPolicyTooLargeException: a content policy of the session is too large", typed("PackedPolicyTooLargeException")], ["TooManyRequestsError: The guardrail service is not ready.", bedrock],
+      ["AccessDeniedException: User: x is not authorized to perform: bedrock:InvokeModel on resource: violence-detector", typed("AccessDeniedException", 403)],
+      ['429: {"code":"1302","message":"您当前使用该API的并发数过高"}'], ['400: {"code":"1302","message":"您当前使用该API的并发数过高"}'], ['429: {"code":"1308","message":"已达到使用上限"}'], ['400: {"code":"1210","message":"API 调用参数有误，请检查文档"}'], ['400: {"code":"1211","message":"模型不存在，请检查模型代码"}'], ['403: {"code":"1220","message":"您无权访问该 API"}'], ['400: {"code":"1261","message":"Prompt 超长"}'],
+      ["Throttling error: The content filter is busy.", typed("ThrottlingException", 429)], ["AccessDeniedException: blocked by a service control policy", typed("AccessDeniedException", 403)],
+      ["AccessDeniedException: User: x is not authorized to perform: bedrock:ApplyGuardrail on resource: guardrail/one because no identity-based policy allows it", typed("AccessDeniedException", 403)], ['Mistral API error (400): {"message":"Bad request","code":"3051"}'],
+      ['Could not parse Anthropic SSE event content_block_delta: Unexpected end; data={"delta":{"code":"print"}}'],
+    ],
+    harm: [
+      ["Throttling error: weapon_content", typed("ThrottlingException", 429)], ["Throttling error: blocked by the weapons policy", typed("ThrottlingException", 429)], ["Internal server error: The request was flagged for biology", typed("InternalServerException", 500)], ['400: {"error":{"message":"no","category":"violence"}}'], ['400: {"error":{"message":"no","categories":{"violence":true}}}'],
+    ],
+    unknown: [
+      ["Validation error: The guardrail stopped it", typed("ValidationException")], ["ModelErrorException: blocked by our usage policy", typed("ModelErrorException")], ["Bad Request", typed("ContentPolicyViolationException")], ["ContentFilteredException: no", typed("ContentFilteredException")],
+      ["Provider stopped with: content_filtered", { rawStopReason: "content_filtered", ...typed("ThrottlingException", 429) }],
+      // Operational exception types still count as stops when the text has a stop code or describes the content.
+      ["Internal server error: The model returned the following errors: cyber_policy: This request has been flagged", typed("InternalServerException", 500)], ["Throttling error: content_filter", typed("ThrottlingException", 429)],
+      ["Internal server error: Output blocked by content filtering policy", typed("InternalServerException", 500)], ["Throttling error: System detected potentially unsafe or sensitive content in input or generation.", typed("ThrottlingException", 429)],
+      ['400: {"code":"1026","message":"no"}'], ["input new_sensitive (1026)"], ['400: {"message":"Content Exists Risk","type":"invalid_request_error","param":null,"code":"invalid_request_error"}'], ["Input data may contain inappropriate content."],
+      ['400: {"code":"1301","message":"系统检测到输入或生成内容可能包含不安全或敏感内容"}'], ['400: {"code":1301,"message":"no"}'], ['429: {"code":"1301","message":"no"}'], ['400: {"code":"1999","message":"您当前使用"}'],
+      ['400: {"message":"Provider returned error","code":400,"metadata":{"raw":"{\\"error\\":{\\"code\\":\\"1301\\",\\"message\\":\\"系统\\"}}","provider_name":"Z.AI"}}'],
+      ['400: {"code":"data_inspection_failed","message":"Input data may contain inappropriate content."}'], ['400: {"code":"invalid_request_error","category":"暴力","message":"no"}'], ["Bad Request", { category: "暴力" }], ["no", { rawStopReason: "敏感" }], ['400: {"message":"no","finish_reason":"敏感"}'],
+      ['400 {"type":"error","error":{"type":"invalid_request_error","message":"I cannot help with this"}}'],
+    ],
+  };
+  for (const [kind, ends] of Object.entries(kinds)) for (const [text, more] of ends) assert.equal(String(endOf({ ...error(text), ...more })?.kind), kind, text);
 });
 
 test("an answer ends the stop of its own provider alone, and of two stops by one provider the stricter stands", () => {

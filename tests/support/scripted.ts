@@ -1,7 +1,7 @@
 // The provider `scripted` answers from a script inside the conversation. The last user or custom message that holds
 // `SCRIPT:<json>` sets the steps, and the count of assistant messages after it picks the step. Past the last step it says "DONE".
-// A step is { text?, tools?: [{ name, arguments }], delayMs?, until?, error?, raw?, fields?, at?, times?, stop?, hang? }. `times` limits `error` to the first requests of the
-// process, and `at` to models whose id has that text. `raw` is the typed reason beside `error`, and `fields` are further fields of that answer. `until` names a file that the answer waits for.
+// A step is { text?, tools?: [{ name, arguments }], delayMs?, until?, error?, raw?, fields?, tokens?, summary?, at?, times?, stop?, hang? }. `times` limits `error` to the first requests of the
+// process, and `at` to models whose id has that text. `raw` is the typed reason beside `error`, and `fields` are further fields of that answer. `tokens` is the usage of a whole answer. `summary` in the first step is the step for a request that summarizes the conversation. `until` names a file that the answer waits for.
 // Each request is appended to SCRIPT_LOG, with what the conversation so far has of failed calls (`errors`), of calls without a result (`missing`) and of
 // lines on a child's extensions and process (`faults`). One whose signal was aborted ahead of it never goes out and has `cut`. SCRIPT_LOG.nested has the failed calls that tools made. With SCRIPT_SECOND a provider `second` answers in the same way.
 import * as fs from "node:fs";
@@ -53,11 +53,12 @@ export default function (pi: any) {
           if (found) [steps, index] = [found, 0];
         }
       }
-      const step = steps[index] ?? { text: "DONE" };
       const last = context.messages.at(-1);
+      const summary = /^(?:<conversation>|# Conversation)\n/.test(textOf(last));
+      const step = summary ? (steps[0]?.summary ?? { text: "a summary" }) : (steps[index] ?? { text: "DONE" });
       const system = context.messages.find((x: any) => x.role === "system");
       if (process.env.SCRIPT_LOG) {
-        const entry = { ...(options?.signal?.aborted ? { cut: true } : {}), at: Date.now(), pid: process.pid, depth: Number(process.env.PI_SUBAGENTS_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), ...troubles(context.messages), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
+        const entry = { ...(options?.signal?.aborted ? { cut: true } : {}), ...(summary ? { summary } : {}), at: Date.now(), pid: process.pid, depth: Number(process.env.PI_SUBAGENTS_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), ...troubles(context.messages), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
         fs.appendFileSync(process.env.SCRIPT_LOG, `${JSON.stringify(entry)}\n`);
       }
       const message: any = { role: "assistant", content: [], api: "scripted", provider: m.provider, model: m.id, usage: { ...zero(), input: 10, output: 5, totalTokens: 15, cost: { ...zero(), total: 0.01 } }, stopReason: "stop", timestamp: Date.now() };
@@ -75,6 +76,7 @@ export default function (pi: any) {
           Object.assign(message, step.fields);
           return fail("error", step.error);
         }
+        if (step.tokens) Object.assign(message.usage, { input: step.tokens, totalTokens: step.tokens });
         stream.push({ type: "start", partial: message });
         if (step.text) {
           const contentIndex = message.content.push({ type: "text", text: step.text }) - 1;

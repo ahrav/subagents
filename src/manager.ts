@@ -10,10 +10,10 @@ import { JsonlReader } from "./jsonl.ts";
 import { type Launch, type Outcome, Pass, type Place, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
 import { givenBy, isPi } from "./process.ts";
-import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, ladderOrder, orderApart, parseModelRequest, refOf } from "./models.ts";
-import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, type RoleDirs, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
+import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, isRouter, ladderOrder, orderApart, parseModelRequest, refOf } from "./models.ts";
+import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, type RoleDirs, ROLES_EVENT, type Report, STOPS_ENV, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
-import { type Ended as AnswerEnd, type Stop, endOf, holding, isWhole, parted, saidToBe, stepBehind, stopIn, stopsAfter, withStop } from "./stops.ts";
+import { type Ended as AnswerEnd, type Stop, endOf, holding, isWhole, makerFor, parted, saidToBe, stepBehind, stopIn, stopsAfter, withStop } from "./stops.ts";
 import { inert, tag } from "./tags.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
 
@@ -58,7 +58,7 @@ export interface Saved {
   turns?: number;
   /** What the tool results of its last pass say of the checks that it ran, where there is something to say. */
   receipt?: string;
-  /** The bytes of the child's session file that are of that pass, since all passes and all forks of this session share the file. The second is missing while the pass goes on. */
+  /** The bytes of the child's session file that are of that pass, since all passes and all forks of this session share the file. While a pass runs, `to` is missing until a stopped summary is saved, and then `stops` covers the answers up to `to`. */
   part?: [from: number, to?: number];
   /** The id of the child that works on the same brief on another model family. */
   twin?: string;
@@ -238,9 +238,9 @@ const familyOfRef = (ref: string): string => familyOf({ id: ref.slice(ref.indexO
 
 const textsOf = ({ brief = [], said = [] }: Saved): string[] => [...brief, ...said];
 
-function follow(child: Saved, message: AnswerEnd, through = false): void {
+function follow(child: Saved, message: AnswerEnd, through = false, of = textsOf(child)): void {
   const stop = stopIn(message);
-  child.stops = stopsAfter(child.stops ?? [], message, textsOf(child), stop);
+  child.stops = stopsAfter(child.stops ?? [], message, of, stop);
   if (stop) child.stop = holding(child.stops, familyOf({ id: message.model ?? "" }))!.words;
   else if (isWhole(message)) delete child.stop;
   if (through) child.said = [];
@@ -361,7 +361,7 @@ export class Manager {
     const cut = found.filter(active);
     if (cut.length && !reloaded) this.inbox.hold();
     for (const child of cut) {
-      this.replay(child, child.part?.[0]);
+      this.replay(child, child.part?.at(-1));
       const file = this.file(child);
       const turns = this.countCut(child);
       this.end(child, { state: "stopped", text: "", error: reloaded ? "a reload brought another version of this package" : "the main session ended" }, file ? fs.statSync(file).mtimeMs : child.startedAt, reason !== "fork", turns);
@@ -496,7 +496,7 @@ export class Manager {
     for (const one of last.values()) {
       if (this.children.get(one.id)?.pass || !asked(one) || (!active(one) && one.id !== child?.id)) continue;
       const before = [...found.values()].filter(({ id }) => id === one.id).map(bare);
-      const { stops } = this.replay({ ...one, stops: before }, one.part?.[active(one) ? 0 : 1]);
+      const { stops } = this.replay({ ...one, stops: before }, one.part?.at(-1));
       take(one, stops.map((stop) => ({ ...stop, kind: (stop.kind === "unknown" && said.get(`${one.id} ${stop.by}`)) || stop.kind })));
     }
     for (const one of this.children.values()) if (one.pass) take(one, one.stops, one !== child && one.stop !== undefined);
@@ -826,12 +826,14 @@ export class Manager {
    */
   private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext, stands: readonly Standing[], avoid: ReadonlySet<string>, must = avoid.size > 0): Choice {
     const notes: string[] = [];
-    const { usable, near } = this.models(ctx);
+    const { usable: all, near } = this.models(ctx);
     const own = this.config.roles[role.name];
     const provider = ctx.model?.provider;
     const second = avoid.size === 0 && role.family === "other" && ctx.model ? new Set([familyOf(ctx.model)]) : avoid;
     const stoppers = new Set(stands.filter(({ kind }) => kind === "filter").map(({ by }) => by));
     const outside = new Set([...second, ...stoppers]);
+    // A router can select the provider that stopped the brief.
+    const usable = stoppers.size ? all.filter((m) => !isRouter(m)) : all;
     // Only the user chooses a provider. Without his list, a model of another one's role file is looked for at the session's provider, whatever provider it names.
     const held = near && !role.ofUser;
     const open = held ? usable.filter((m) => m.provider === provider) : usable;
@@ -842,10 +844,10 @@ export class Manager {
     let by = "";
     if (request.model) {
       const asked = parseModelRequest(request.model);
-      model = findModel(usable, asked.text, provider, near);
+      model = findModel(all, asked.text, provider, near);
       suffix = asked.effort;
       by = asked.text;
-      refuse(stands, familyOf(model));
+      refuse(stands, makerFor(model, stands));
       if (avoid.has(familyOf(model))) notes.push(`It runs on the author's own family, ${familyOf(model)}, as asked.`);
     } else {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
@@ -860,7 +862,7 @@ export class Manager {
         if (model && names.length) notes.push(`None of the role's models is usable here, so it runs on ${refOf(model)}, for another model family.`);
       }
       const home = ctx.model as AnyModel | undefined;
-      if (!model && (must || (home && stoppers.has(familyOf(home))))) {
+      if (!model && (must || (home && stoppers.has(makerFor(home, stands))))) {
         const none = `No model outside the family ${[...outside].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`;
         const one = stands.find(({ kind }) => kind === "filter");
         throw one ? new StoppedBrief(one, stands, `${none} Report the stop.`) : new Error(none);
@@ -920,7 +922,7 @@ export class Manager {
     const brief = message === undefined;
     const stands = this.standing(brief ? textsOf(child) : [digest(message)], child);
     // A child that has started is no second try beside another one at work on the same brief.
-    const stop = (brief ? holding : blocker)(stands, familyOf(there));
+    const stop = (brief ? holding : blocker)(stands, makerFor(there, stands));
     if (stop && brief && child.passes === 1) child.stop ??= stop.words;
     if (stop) return `The provider stopped what ${child.name} would send to ${ref} (${inert(stop.words)}). ${!brief && stop.atWork ? busy(stop) : step(stop, stands)}`;
     try {
@@ -1008,7 +1010,13 @@ export class Manager {
       child.stops = withStops(child.stops, stands);
       this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });
-      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), (message, through) => follow(child, message, through), () => this.heed(child));
+      const heard = (message: AnswerEnd, through: boolean, sent?: boolean): void => {
+        follow(child, message, through, sent === false ? unanswered : textsOf(child));
+        if (sent === undefined) return;
+        child.part = [child.part![0], this.sizeOf(child)];
+        this.save(child);
+      };
+      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), heard, () => this.heed(child));
     } catch (error) {
       if (error instanceof StoppedBrief && child.passes === 1) [child.stop, child.stops] = [error.stop, []];
       queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
@@ -1046,10 +1054,11 @@ export class Manager {
     // `PI_EFFORT_POLICY=off`: the child holds the effort level it was launched with, and its own ladder moves it.
     const parentFile = ctx.sessionManager.getSessionFile();
     // The path can be relative to this process, and the child can work in another folder.
-    const env = { ...plan.env, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
+    const stops = (child.stops ?? []).filter(({ kind }) => kind !== "over").map(({ by, kind }) => ({ by, kind, words: "", of: [] }));
+    const env = { ...plan.env, [STOPS_ENV]: `${child.id} ${JSON.stringify(stops)}`, [DEPTH_ENV]: String(this.depth + 1), [PARENT_ENV]: ctx.sessionManager.getSessionId(), [NEAR_ENV]: near ? child.id : "", [PARENT_FILE_ENV]: parentFile === undefined ? "" : `${child.id} ${path.resolve(parentFile)}`, PI_EFFORT_POLICY: "off", PI_SUBAGENT_CHILD: "1" };
     // An extension of the child may move it to another model at a fault, and it reads its order from this name.
     // Children that a check starts work for its answer, so they keep the order that it was given.
-    const out = [...(child.apart ?? []), ...(child.stops ?? []).filter(({ kind }) => kind !== "over").map(({ by }) => by)];
+    const out = [...(child.apart ?? []), ...stops.map(({ by }) => by)];
     if (out.length) Object.assign(env, { [ORDER_ENV]: orderApart(process.env[ORDER_ENV] ?? this.hostOrder(ctx), out) });
     return { args, cwd: child.cwd, env, title: child.label.trim() || child.name, refuses: (there, message) => this.refusal(child, there, message), passOn: (report) => this.onReceipt(report), stallMs: this.config.stallMinutes * 60_000, commandMs: this.config.commandMinutes * 60_000 };
   }

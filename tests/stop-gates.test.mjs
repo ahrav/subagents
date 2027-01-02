@@ -41,10 +41,10 @@ test("a bare exception of the service holds, and a missing permission or a used 
   for (const name of ["ValidationException", "ModelErrorException", "ModelStreamErrorException"]) for (const text of [name, `${name}:`, `Error: ${name}`]) assert.equal(endOf(error(text))?.kind, "unknown", text);
   for (const text of ["Validation error: UnknownError", "Validation error: 400 status code (no body)", "Model stream error: UnknownError"]) assert.equal(endOf(error(text))?.kind, "unknown", "the same as pi writes it");
   for (const text of [
-    "AccessDeniedException: no user policy allows InvokeModel", "User: x is not authorized to perform: bedrock:InvokeModel with an explicit deny in an identity-based policy", "ValidationException: messages must not be empty",
+    "AccessDeniedException: no user policy allows InvokeModel", "AccessDeniedException: blocked by our usage policy", "User: x is not authorized to perform: bedrock:InvokeModel with an explicit deny in an identity-based policy", "ValidationException: messages must not be empty",
     "ModelStreamErrorException: the connection was reset", "insufficient_quota: You exceeded your current quota, please check your plan and billing details.",
   ]) assert.equal(endOf(error(text)), undefined, text);
-  assert.equal(endOf(error("AccessDeniedException: blocked by our usage policy")).kind, "unknown");
+  assert.equal(endOf(error("ModelErrorException: blocked by our usage policy")).kind, "unknown");
 });
 
 test("only a whole answer of the same maker ends a stop, and nothing ends a named harm", () => {

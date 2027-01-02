@@ -2,7 +2,7 @@ import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
 import { REPORT_KEY, type Report, addUsage, noUsage, parseReport } from "./protocol.ts";
 import { Receipts } from "./receipts.ts";
-import { type Ended, isAnswered, isWhole } from "./stops.ts";
+import { type Ended, endOfSummary, isAnswered, isWhole, stopIn } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { AGENT_TOOLS } from "./tools.ts";
 
@@ -24,7 +24,7 @@ export interface Launch {
 }
 
 /** Where a child's requests go. An extension can put a model of one name at another address, and it can change the model on the way. */
-export type Place = Pick<Model<Api>, "provider" | "id" | "baseUrl">;
+export type Place = Pick<Model<Api>, "provider" | "id" | "baseUrl" | "api">;
 
 /** How one pass ended. `text` is the child's last answer, partial when the pass failed. */
 export interface Outcome {
@@ -101,7 +101,7 @@ const CALLER = /^(.+)\/\d+$/;
 
 /** Whether a tool made this call, as a script does. The model does not read what such a call gives back. */
 export const isNested = (call: string): boolean => CALLER.test(call);
-const WANTED = new Set(["turn_start", "agent_settled", "auto_retry_start", "compaction_start", "compaction_end", "extension_ui_request", "extension_error"]);
+const WANTED = new Set(["turn_start", "agent_settled", "auto_retry_start", "summarization_retry_scheduled", "compaction_start", "compaction_end", "extension_ui_request", "extension_error"]);
 
 export function wantsLine(head: string): boolean {
   if (RESPONSE.test(head)) return true;
@@ -165,7 +165,7 @@ export class Pass {
   private readonly process: PiProcess;
   private readonly onChange: () => void;
   private readonly onEnd: (outcome: Outcome) => void;
-  private readonly onAnswer: (message: Ended, through: boolean) => void;
+  private readonly onAnswer: (message: Ended, through: boolean, sent?: boolean) => void;
   private readonly onLong: () => void;
   private readonly refuses: Launch["refuses"];
   private readonly passOn: Launch["passOn"];
@@ -193,7 +193,7 @@ export class Pass {
   private readonly commands = new Map<string, Command>();
 
   /** `onLong` runs when a command begins to count as long, and when such a one has ended. */
-  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: (message: Ended, through: boolean) => void = () => {}, onLong: () => void = () => {}) {
+  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: (message: Ended, through: boolean, sent?: boolean) => void = () => {}, onLong: () => void = () => {}) {
     this.onAnswer = onAnswer;
     this.onLong = onLong;
     this.onChange = onChange;
@@ -364,6 +364,7 @@ export class Pass {
       this.receipts.add(report);
       this.passOn(report);
     }
+    if (report?.type === "summary") this.cut(report.end);
     if (report?.type !== "pending") return;
     this.pendingWork = report.count;
     this.maybeFinish();
@@ -408,6 +409,13 @@ export class Pass {
       case "auto_retry_start":
         this.enter("model");
         this.quietSince += Number(record.delayMs) || 0;
+        break;
+      case "summarization_retry_scheduled":
+        // If `stopIn(end)` matches, the pass fails during pi's summary retry delay.
+        void this.place().then((there) => {
+          const end = endOfSummary(String(record.errorMessage), there);
+          if (stopIn(end)) this.fail(this.cut(end));
+        }, () => {});
         break;
       case "compaction_start":
         this.enter("model");
@@ -463,6 +471,15 @@ export class Pass {
     } else {
       this.progress.doing = textOf(message).replace(/\s+/g, " ").slice(0, 120);
     }
+  }
+
+  /** `cut` records a provider-stopped summary as the pass's last assistant error and returns its message. */
+  private cut(end: Ended): string {
+    const errorMessage = `the provider stopped a summary of its session: ${end.errorMessage}`;
+    this.earlierText = (this.last && textOf(this.last)) || this.earlierText;
+    this.last = { role: "assistant", stopReason: "error", errorMessage };
+    this.onAnswer(end, false, this.spent.turns > 0);
+    return errorMessage;
   }
 
   private maybeFinish(): void {

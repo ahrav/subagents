@@ -51,6 +51,8 @@ export function familyOf(model: Pick<AnyModel, "id">): string {
   return named ?? FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? /^@?([a-z0-9-]+)(?:\/|\.(?=[a-z]))/.exec(id)?.[1] ?? name;
 }
 
+export const isRouter = ({ api }: { api?: string }): boolean => api === "pi-virtual";
+
 /**
  * The order in which the extensions of a child may change its model, without the families in `apart`. `order` is the session's own, as words
  * `provider/id`. An order that is not known gives an empty one, which names no other model: without the variable an extension would take its own order,

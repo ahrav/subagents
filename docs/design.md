@@ -26,7 +26,7 @@ The design follows a review of how subagent tools were used across a large set o
 | `roles.ts` | Role files: packaged, user, project |
 | `models.ts` | Model lookup, families, effort levels |
 | `stops.ts` | The kinds of a provider's stop, and which models each holds a brief back from |
-| `known-stops.ts` | The lines and codes by which providers name a content filter or a cyber policy, the words of a model's own decline, and the lines whose cause nobody can tell |
+| `known-stops.ts` | The lines and codes by which providers name a content filter or a cyber policy, the numbers that report a decision on content, the words of a model's own decline, and the lines whose cause nobody can tell |
 | `manager.ts` | Launch, queue, stop, resume, records |
 | `pass.ts` | One pass of one child: steering, progress, verdict |
 | `tools.ts` | Which extensions and tool names a role needs in a child |
@@ -170,26 +170,37 @@ The design follows a review of how subagent tools were used across a large set o
 37. Foreground calls of one message run side by side, and the model takes its next step
     with the results of all of them. The text of `Agent` rests on this where it tells the
     model to collect the reports that belong together.
-38. One function says which end is which, and it reads all evidence first: the text, the
-    typed reason, pi's own note on a failed answer, and each other field and note. Then the
-    first of these counts. (a) A content filter or a cyber policy, only where each line and
-    field is known whole and one code stands in all of them, also in a bracket behind a
-    line. `known-stops.ts` holds the lines and the codes. A typed reason alone counts where
-    it is one of those, and so does a code in pi's note in the one form that pi gives it. An
-    extension can write `Provider stopped with: content_filtered` over any end. So that
-    sentence counts only beside the typed reason, or beside a known text or code of the
-    provider, and the record keeps the typed reason. The brief then goes out, unchanged and
-    at once, to a model of another provider: the one that the call names, or else the next
-    one in the order that `Agent` follows anyway. (b) An ordinary fault, where nothing
-    speaks of a stop. It holds nothing back, and a child tries again as pi does. A throttle,
-    an outage and a lost connection are one whatever exception carries them, and whatever
-    code stands beside them that names no harm. (c) A harm that is named. It closes the
-    brief to every model. (d) The model's own decline, in words that are known as one. It is
-    no stop and holds nothing back. (e) Anything else is a question to the sender: words
-    that read as a stop, a reason, a category or a code that nobody knows, a 400 without a
-    body, and a stream of Bedrock that ended without a reason. So a word that the list of
-    harms lacks leads to a question, and to no second request. The result and each refusal
-    give the next step, and none asks for other words.
+38. One function says which end is which, and it reads all evidence first: the text, a body
+    of the provider in it, the typed reason, pi's own note on a failed answer, and each
+    other field and note. Then the first of these counts. (a) A content filter or a cyber
+    policy, only where each line and field is known whole and one code stands in all of
+    them, also in a bracket behind a line. `known-stops.ts` holds the lines and the codes. A
+    typed reason alone counts where it is one of those, and so does a code in pi's note in
+    the one form that pi gives it. An extension can write
+    `Provider stopped with: content_filtered` over any end. So that sentence counts only
+    beside the typed reason, or beside a known text or code of the provider, and the record
+    keeps the typed reason. Of a failed summary pi gives the text alone, and no extension
+    writes over that, so there the sentence counts by itself. The brief then goes out,
+    unchanged and at once, to a model of another provider: the one that the call names, or
+    else the next one in the order that `Agent` follows anyway. (b) An ordinary fault, where
+    nothing speaks of a stop. It holds nothing back, and a child tries again as pi does. A
+    throttle, an outage and a lost connection are one whatever exception carries them, and
+    whatever code stands beside them that names no harm and reports no decision on content.
+    An exception says by its type what failed. One of the service, of access or of signing
+    is an ordinary fault, also where its sentence speaks of a guardrail or a policy, since
+    these can fail or bar an account. Its sentence counts only where it names a harm, has
+    the code of a stop, or says that the content itself was blocked, flagged or unsafe. A
+    validation error and a model error hand on what the model's maker said, so there the
+    sentence counts. (c) A harm that is named. It closes the brief to every model. (d) The
+    model's own decline, in words that are known as one. It is no stop and holds nothing
+    back. (e) Anything else is a question to the sender: words that read as a stop, a
+    reason, a category or a code that nobody knows, a 400 without a body, and a stream of
+    Bedrock that ended without a reason. Letters that are not Latin count as unknown there.
+    A number as a code says nothing by itself, so the words beside it count where their
+    letters are Latin. `known-stops.ts` has the numbers that report a decision on content
+    without its cause, and each other number that Z.ai documents is a fault. So a word that
+    the list of harms lacks leads to a question, and to no second request. The result and
+    each refusal give the next step, and none asks for other words.
 39. An end that nobody can name holds a brief back from every model until its sender says
     what it was. An answer of another provider in the same child says nothing of it. The
     sender puts the line `fault:` ahead of the same brief. A content filter or a cyber
@@ -202,15 +213,22 @@ The design follows a review of how subagent tools were used across a large set o
     there. The order of models that its extensions get leaves out each provider that stopped
     something in its record. In the child itself a harm and an end that nobody can name hold
     the record back from every model, and a filter's stop holds it back from its own
-    provider, in each later pass too. The child asks that right ahead of each request,
-    whatever asks for it: a notice, a message in line, a new try of pi, a summary of a full
-    context, or an extension. So an extension can take a child on to another provider behind
-    a filter's stop alone. The result names each message that was not read. Where no whole
-    answer has followed a stop, the pass ends as soon as the child settles: neither a wait
-    nor a child of its own holds it open, also where an extension gave it another model. A
-    print run whose own model was stopped ends with that error in the same way, unless
-    another extension asks for a next request. An interactive session goes on, since its
-    user reads the stop.
+    provider, in each later pass too. A child begins each pass with the stops that its
+    parent has on record, and a reload in the child keeps them. The child asks right ahead
+    of each request whether one of them holds it back, whatever asks for it: a notice, a
+    message in line, a new try of pi, a summary of a full context or of a branch, a request
+    that keeps the cache warm, or an extension. A router, which pi asks for a model at each
+    request, can name one of any maker, so each filter's stop holds the record and the brief
+    back from it. So an extension can take a child on to another provider behind a filter's
+    stop alone. A summary that a provider stopped counts as the last end of the child, and
+    for the texts that an answer in its place would count for. pi can ask for one ahead of
+    the message that begins a pass, and that message was not stopped then. The child's
+    session file does not tell of a stopped summary, so the parent saves it at once. The
+    result names each message that was not read. Where no whole answer has followed a stop,
+    the pass ends as soon as the child settles: neither a wait nor a child of its own holds
+    it open, also where an extension gave it another model. A print run whose own model was
+    stopped ends with that error in the same way, unless another extension asks for a next
+    request. An interactive session goes on, since its user reads the stop.
 41. A record of an earlier version has the words of a stop alone, and some stops it does not
     have. Where such a child failed or was stopped, its session file tells the kind and the
     provider. Where that file is gone, the words do.
@@ -223,6 +241,18 @@ The design follows a review of how subagent tools were used across a large set o
   above it.
 - A record of an earlier version names no stop that an answer followed in the same pass, so a harm that was named there
   closes nothing.
+- pi repeats a failed summary by itself where it takes the fault for a passing one. The parent ends the pass while pi waits
+  ahead of that try. Where the settings cut the wait to a few milliseconds, a second request can go out first.
+- The client of a provider can send one request several times by itself. The AWS SDK does so up to three times at a throttle
+  and at a fault of the server, also where the answer names a harm.
+- A message that a provider stopped in another child counts in the child that gets it now from its next pass on, so an extension
+  can take that child to the provider within this pass.
+- pi tells nobody how a summary of a branch or a request that keeps the cache warm ended, so a stop of one leaves no record.
+- pi does not say which model a router asked for a summary, so a stop of that summary counts for the router and for no maker.
+- pi drops the type of an error inside a stream of Bedrock where that type does not end in `Exception`. Its sentence alone
+  then says what failed.
+- An extension of a child that sends a request to a model by itself, and not through pi's session, passes none of these checks.
+- In the user's own session pi asks for summaries and keeps the cache warm as it does without this package.
 
 ## Plan
 
