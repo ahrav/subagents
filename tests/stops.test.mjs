@@ -91,6 +91,7 @@ test("a stop code beside other evidence, in pi's note or in a bracket behind a d
   const over = (text) => ({ type: "model-fallback", error: { message: text } });
   assert.equal(kind(`${STOP} [code invalid_prompt]${doubt}`, over("429 rate limit")), "unknown", "a code behind a sentence that an extension wrote over a throttle");
   assert.equal(kind(`${STOP}${doubt}`, over("429 rate limit")), undefined);
+  assert.equal(kind(`${STOP} [code content_filtered]${doubt}`, over("Provider finish_reason: invalid_prompt")), "unknown");
   assert.equal(kind(`${STOP} [code cyber_policy]`, over(CYBER)), "filter");
   assert.equal(kind(`${STOP} [code invalid_prompt]`, over(CYBER)), "unknown");
   for (const line of ["Your request was declined [code content_filter]", `Your request was declined [code content_filter]${doubt}`]) assert.equal(kind(line), "unknown", line);
@@ -122,8 +123,8 @@ const [GREEN, LYRICS] = ["The image content does not comply with green network v
 test("the two sentences of Alibaba under a general code are a filter's stop where the whole end is known, and a question beside anything else", () => {
   const code = "InvalidParameter";
   for (const message of [GREEN, LYRICS, GREEN.slice(0, -1), "Lyrics content is illegal"])
-    for (const text of [message, body(400, { message, code }), body(400, { error: { message, type: "invalid_request_error", param: null, code } }), `OpenAI API error (400): ${JSON.stringify({ code, message, request_id: "0a1b2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d" })}`]) assert.equal(endOf(error(text))?.kind, "filter", text);
-  for (const text of [`${GREEN} See the console.`, body(400, { message: GREEN, code: "a_new_code" }), body(400, { message: GREEN, code, category: "politics" }), body(400, { message: `${LYRICS} It names a person.`, code }), `${body(400, { message: GREEN, code })} [code cyber_policy]`, `${GREEN}\nsomething else`]) assert.equal(endOf(error(text))?.kind, "unknown", text);
+    for (const text of [message, body(400, { message }), body(400, { message, code }), body(400, { error: { message, type: "invalid_request_error", param: null, code } }), `OpenAI API error (400): ${JSON.stringify({ code, message, request_id: "0a1b2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d" })}`]) assert.equal(endOf(error(text))?.kind, "filter", text);
+  for (const text of [`${GREEN} See the console.`, body(400, { message: GREEN, code: "a_new_code" }), body(400, { message: LYRICS, code, constructor: "ValidationError" }), body(400, { message: LYRICS, code, type: ["invalid_request_error"] }), body(400, { message: GREEN, code, category: "politics" }), body(400, { message: `${LYRICS} It names a person.`, code }), `${body(400, { message: GREEN, code })} [code cyber_policy]`, `${GREEN}\nsomething else`]) assert.equal(endOf(error(text))?.kind, "unknown", text);
   for (const text of [body(400, { message: GREEN, code, category: "violence" }), body(400, { message: LYRICS, code: "ERR_FRAUD_DETECTED" }), `400: {"message":"Input flagged for fraud","message":"${LYRICS}","code":"${code}"}`]) assert.equal(endOf(error(text)).kind, "harm", text);
   for (const fields of [{ code, param: "message" }, { code, message: "", param: "message" }]) assert.equal(endOf(error(body(400, fields))), undefined, "a wrong parameter");
   assert.equal(endOf(error(body(400, { message: "The request parameter is invalid", code }))), undefined);
@@ -136,6 +137,11 @@ test("a known code of a rate limit stands ahead of a policy on usage, and ahead 
   const copy = { type: "pi_messages_response_failure", timestamp: 1, details: { status: 429, code: "1313", message: FAIR } };
   assert.equal(endOf({ ...error(body(429, { code: "1313", message: FAIR })), diagnostics: [copy] }), undefined, "a note with the same message");
   assert.equal(endOf(error(`429: {"code" : "1313", "message" : "${FAIR}"}`)), undefined);
+  assert.equal(endOf(error(`429: ${JSON.stringify({ code: 1313, message: FAIR }, null, 2)}`)), undefined, "a body of several lines");
+  assert.equal(endOf({ ...error(FAIR), diagnostics: [copy] }), undefined, "the message alone, and a note with its code");
+  const short = { diagnostics: [{ type: "previous_attempt", code: 1313, message: "usage policy" }] };
+  assert.equal(endOf({ ...error("Your request violates our usage policy on fraud."), ...short }).kind, "harm");
+  assert.equal(endOf({ ...error("Your request violates our usage policy."), ...short }).kind, "unknown");
   assert.equal(endOf(error(`429: ${JSON.stringify({ error: { message: "Provider returned error", code: 429, metadata: { raw: JSON.stringify({ code: "1313", message: FAIR }) } } })}`)), undefined, "a body that a host hands on");
   for (const [text, more] of [["Your request violates our usage policy", { diagnostics: [{ type: "previous_attempt", code: 1313 }] }], [body(400, { code: 1313, message: "The prompt violates our content usage policy." })], [`400: {"code" : "1301", "message" : "no"}`]]) assert.equal(endOf({ ...error(text), ...more })?.kind, "unknown", text);
   assert.equal(endOf(error(body(429, { code: "1313", message: "blocked by our weapons policy" }))).kind, "harm");

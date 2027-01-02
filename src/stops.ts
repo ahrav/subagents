@@ -127,8 +127,8 @@ function isSentence(line: string): boolean {
   if (!objects.length) return known(bare(line));
   // A parser keeps the last of two fields with one name, so the text has to have as many as it gives.
   return (
-    line.match(/"\s*:/g)?.length === fields.length && objects.some((one) => known(one.message) && typeof one.code === "string") &&
-    fields.every(([name, value]) => (name === "message" ? known(value) : name === "error" ? value !== null && typeof value === "object" && !Array.isArray(value) : BESIDE[name]?.test(String(value ?? "")) === true))
+    line.match(/"\s*:/g)?.length === fields.length && objects.some((one) => known(one.message)) &&
+    fields.every(([name, value]) => (name === "message" ? known(value) : name === "error" ? value !== null && typeof value === "object" && !Array.isArray(value) : Object.hasOwn(BESIDE, name) && !(value instanceof Object) && BESIDE[name]!.test(String(value ?? ""))))
   );
 }
 const textOf = (value: unknown): string => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value));
@@ -151,11 +151,16 @@ function evidenceIn({ rawStopReason, errorMessage, diagnostics = [], ...rest }: 
   const failures = notes.map((note) => FAILURE.exec(note)).filter((found) => found !== null);
   const noted = failures.flatMap(([, , type]) => type ?? []);
   const types = noted.length ? noted : [typeIn(text, rest.api)];
-  // An extension's sentence can be left out above, and a code in a bracket behind it is no part of that sentence.
-  const marks = lines.filter((line) => !read.includes(line)).flatMap((line) => [...line.matchAll(BRACKETS)].map(([, code = ""]) => code)).filter((code) => !ECHO.endsWith(code));
-  // The message beside a code of a rate limit, also where a note repeats it.
-  const limited = [...lines, ...others, ...notes].flatMap(objectsIn).filter(({ code, message }) => LIMITS.includes(String(code)) && typeof message === "string" && !NAMES_HARM.test(message)).map(({ message }) => String(message));
-  const excused = (where: string): string => limited.flatMap((message) => [message, JSON.stringify(message).slice(1, -1)]).reduce((rest, message) => rest.replaceAll(message, message.replace(USAGE, " ")), where);
+  // An extension's sentence can be left out above. A code in a bracket behind it still counts.
+  const marks = lines.filter((line) => !read.includes(line)).flatMap((line) => [...line.matchAll(BRACKETS)].map(([, code = ""]) => code));
+  // The message beside a code of a rate limit, as a whole value of a field or as a whole line. So nothing else that has its words loses them.
+  const limited = [text, ...lines, ...others, ...notes].flatMap(objectsIn).filter(({ code, message }) => LIMITS.includes(String(code)) && typeof message === "string").map(({ message }) => String(message));
+  const quoted = limited.map((message) => JSON.stringify(message)).flatMap((one) => [one, JSON.stringify(one).slice(1, -1)]);
+  const excused = (where: string): string => {
+    if (NAMES_HARM.test(where)) return where;
+    const fields = quoted.reduce((rest, one) => rest.replaceAll(one, () => one.replace(USAGE, " ")), where);
+    return fields.split("\n").map((line) => (limited.includes(bare(line)) ? line.replace(USAGE, " ") : line)).join("\n");
+  };
   const clean = (field: string): string => unnamed(field).replace(CLEARED, "").replace(/(?<=finish|stop|block)Reason/g, "_reason");
   return {
     raw,
