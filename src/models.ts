@@ -16,8 +16,6 @@ export function refOf(model: AnyModel): string {
 
 /** The prefix of an id that says where its requests may go. */
 const ROUTE = /^(global|us|eu|apac|jp|au)\./;
-/** What a host writes ahead of an id and what names no maker: the account at Fireworks, and the sign of OpenRouter for a newest version. */
-const HOST = /^(?:accounts\/[^/]+\/(?:models|routers)\/|~)/;
 
 /** Drops the routing prefix and the vendor segment: `global.openai.gpt-6.2-astra` becomes `gpt-6.2-astra`. */
 export function baseName(id: string): string {
@@ -38,9 +36,7 @@ const FAMILIES: ReadonlyArray<[RegExp, string]> = [
   [/ergo|nova/, "amazon"],
   [/deepseek/, "deepseek"],
   [/qwen/, "qwen"],
-  [/mistral|codestral|devstral|magistral|ministral|voxtral/, "mistral"],
-  [/minimax/, "minimax"],
-  [/nemotron/, "nvidia"],
+  [/mistral|codestral|devstral/, "mistral"],
   [/llama/, "meta"],
 ];
 
@@ -48,11 +44,26 @@ const ALIASES: Readonly<Record<string, string>> = { "x-ai": "xai", "z-ai": "zai"
 
 /** Models trained by one lab share a family. A maker that the id names goes ahead of the model's name, and an unrecognized model without one is a family of its own. */
 export function familyOf(model: Pick<AnyModel, "id">): string {
-  const id = model.id.toLowerCase().replace(HOST, "").replace(ROUTE, "");
-  const name = baseName(id);
+  const name = baseName(model.id);
+  const id = model.id.toLowerCase().replace(ROUTE, "");
   const makers = id.split(/[/.]/).slice(0, -1).map((part) => ALIASES[part] ?? part);
   const named = makers.find((maker) => FAMILIES.some(([, family]) => family === maker));
   return named ?? FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? /^@?([a-z0-9-]+)(?:\/|\.(?=[a-z]))/.exec(id)?.[1] ?? name;
+}
+
+/** What a host writes ahead of an id and what names no maker: the account at Fireworks, and the sign of OpenRouter for a newest version. */
+const HOST = /^(?:accounts\/[^/]+\/(?:models|routers)\/|~)/;
+/** Makers that `familyOf` does not tell by the name of a model. */
+const MAKERS: ReadonlyArray<[RegExp, string]> = [
+  [/minimax/, "minimax"],
+  [/nemotron/, "nvidia"],
+  [/magistral|ministral|voxtral/, "mistral"],
+];
+
+/** Who made a model, for the one question whether two models have the same maker. Records keep the names of `familyOf`, so those stay as they are. */
+export function makerOf(model: Pick<AnyModel, "id">): string {
+  const id = model.id.toLowerCase().replace(HOST, "");
+  return MAKERS.find(([pattern]) => pattern.test(id))?.[1] ?? familyOf({ id });
 }
 
 export const isRouter = ({ api }: { api?: string }): boolean => api === "pi-virtual";
