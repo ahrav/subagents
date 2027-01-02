@@ -169,10 +169,13 @@ export function stopIn(message: Ended): Omit<Stop, "by" | "of"> | undefined {
 
 const STRICT: readonly Stop["kind"][] = ["over", "filter", "unknown", "harm"];
 
+export const isStricter = (one: Stop["kind"], two: Stop["kind"]): boolean => STRICT.indexOf(one) > STRICT.indexOf(two);
+
+/** Joins `stop` with each stop of its provider that stands in `stops`. The stricter kind counts for the texts of all. */
 export function withStop(stops: readonly Stop[], stop: Stop): Stop[] {
-  const before = stops.find(({ by, kind }) => by === stop.by && kind !== "over");
-  const one = before && STRICT.indexOf(before.kind) > STRICT.indexOf(stop.kind) ? before : stop;
-  return [...stops.filter(({ by }) => by !== stop.by), { ...one, of: [...new Set([...(before?.of ?? []), ...stop.of])] }];
+  const before = stops.filter(({ by, kind }) => by === stop.by && kind !== "over");
+  const one = before.reduce((strict, each) => (isStricter(each.kind, strict.kind) ? each : strict), stop);
+  return [...stops.filter(({ by }) => by !== stop.by), { ...one, of: [...new Set([...before, stop].flatMap(({ of }) => of))] }];
 }
 
 export const isAnswered = ({ stopReason }: Ended): boolean => stopReason !== "error" && stopReason !== "aborted";

@@ -39,7 +39,9 @@ to a model of another provider, and behind a `harm` or an `unknown` end this pac
 The model's own decline leaves neither field. An entry of an earlier version has no `stops`. The child's session file then
 tells them, or the words in `stop` where that file is gone.
 An entry `subagents-answer` holds what a sender said of ends of the kind `unknown`: `said`, the `kind` that it gave them, and
-`of`, each child by its `id` with `by`.
+`of`, each end by the `id` of its child, `by`, and in an `of` of its own the SHA-256 of each text that it is about. An entry of an
+earlier version has no such list and is about each end of that child and provider. Where two forks each had a pass of one child,
+`stops` can have two items of one provider.
 
 A text for `Agent` or `steer_subagent` can begin with a line `fault:` that says what an end was. This extension reads it from the
 call as the model wrote it. So an extension that reads such a line too can take it off the text, and one line serves both.

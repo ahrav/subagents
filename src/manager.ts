@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Config, loadConfig } from "./config.ts";
+import { type Answered, Ends, type Standing, saidOf } from "./ends.ts";
 import { JsonlReader } from "./jsonl.ts";
 import { type Launch, type Outcome, Pass, type Place, type Spent, type State } from "./pass.ts";
 import { Inbox } from "./inbox.ts";
@@ -132,15 +133,7 @@ const afterStop = (error: string, stop: string | undefined): string => (stop ===
 interface Answer {
   kind: Stop["kind"];
   said: string;
-  of: Array<{ id: string; by: string }>;
-}
-
-/** `id` and `name` identify the child that encountered the stop. */
-interface Standing extends Stop {
-  id: string;
-  name: string;
-  /** True while the child is working on the brief. */
-  atWork: boolean;
+  of: Answered[];
 }
 
 const step = (one: Stop, all: readonly Stop[]): string => stepBehind(one.kind, [...new Set(all.filter(({ kind }) => kind === "filter").map(({ by }) => by))]);
@@ -248,7 +241,7 @@ function follow(child: Saved, message: AnswerEnd, through = false, of = textsOf(
 
 const standsIn = ({ stop, stops = [] }: Saved): Stop | undefined => stops.find(({ kind, words }) => kind !== "over" && words === stop);
 
-const bare = ({ id: _id, name: _name, atWork: _atWork, ...stop }: Standing): Stop => stop;
+const bare = ({ id: _id, name: _name, atWork: _atWork, from: _from, ...stop }: Standing): Stop => stop;
 
 const withStops = (stops: readonly Stop[] = [], stands: readonly Standing[]): Stop[] => stands.reduce<Stop[]>((all, one) => (one.kind === "filter" ? withStop(all, bare(one)) : all), [...stops]);
 
@@ -466,44 +459,47 @@ export class Manager {
   }
 
   private standing(texts: readonly string[], child?: Child): Standing[] {
-    const found = new Map<string, Standing>();
+    const ends = new Ends();
     const last = new Map<string, Saved>();
-    const said = new Map<string, Stop["kind"]>();
+    /** What was said of each child behind its last record. */
+    const said = new Map<string, Array<[Answered, Stop["kind"]]>>();
     const asked = (one: Saved): boolean => one.id === child?.id || textsOf(one).some((text) => texts.includes(text));
-    const take = ({ id, name }: Saved, stops: readonly Stop[] = [], atWork = false): void => {
-      for (const stop of stops) {
-        const before = found.get(`${id} ${stop.by}`);
-        // Two forks can each have a pass of one child, and the record of the one has not what the provider stopped in the other. So texts are joined.
-        const one = before && stop.kind !== "over" ? withStop([bare(before)], stop)[0]! : before?.kind === "harm" ? bare(before) : stop;
-        found.set(`${id} ${stop.by}`, { ...one, id, name, atWork });
-      }
-    };
     for (const { customType, data } of this.records()) {
       if (customType === ENTRY) {
         const one = data as Saved;
         last.set(one.id, one);
-        for (const key of said.keys()) if (key.startsWith(`${one.id} `)) said.delete(key);
-        take(one, one.stops ?? (asked(one) ? this.stopsOf(one) : []));
+        said.delete(one.id);
+        ends.take(one, one.stops ?? (asked(one) ? this.stopsOf(one) : []));
       }
       if (customType !== ANSWER) continue;
       const { kind, of } = data as Answer;
-      for (const { id, by } of of) {
-        said.set(`${id} ${by}`, kind);
-        const one = found.get(`${id} ${by}`);
-        if (one?.kind === "unknown") one.kind = kind;
+      for (const one of of) {
+        said.set(one.id, [...(said.get(one.id) ?? []), [one, kind]]);
+        ends.say(one, kind);
       }
     }
     for (const one of last.values()) {
       if (this.children.get(one.id)?.pass || !asked(one) || (!active(one) && one.id !== child?.id)) continue;
-      const before = [...found.values()].filter(({ id }) => id === one.id).map(bare);
-      const { stops } = this.replay({ ...one, stops: before }, one.part?.at(-1));
-      take(one, stops.map((stop) => ({ ...stop, kind: (stop.kind === "unknown" && said.get(`${one.id} ${stop.by}`)) || stop.kind })));
+      ends.take(one, this.replay({ ...one, stops: ends.own(one.id) }, one.part?.at(-1)).stops);
+      for (const [answered, kind] of said.get(one.id) ?? []) ends.say(answered, kind);
     }
-    for (const one of this.children.values()) if (one.pass) take(one, one.stops, one !== child && one.stop !== undefined);
-    const stands = [...found.values()].filter(({ id, of }) => id === child?.id || of.some((text) => texts.includes(text)));
+    for (const one of this.children.values()) if (one.pass) ends.take(one, one.stops ?? [], one !== child && one.stop !== undefined);
     // The branch of this session can lack what was said of the child on another one.
-    if (child && !child.pass) child.stops = stands.filter(({ id }) => id === child.id).map(bare);
-    return stands;
+    if (child && !child.pass) child.stops = ends.own(child.id);
+    return ends.all().filter(({ id, of }) => id === child?.id || of.some((text) => texts.includes(text)));
+  }
+
+  /**
+   * The open ends of `child` that a word with a message to it is about: those in its last record on this branch, which the sender has read. Where none of these is open, the word is
+   * about the ones that other branches have on record.
+   */
+  private meant(child: Child, open: readonly Standing[]): Standing[] {
+    const { ctx } = this.live();
+    const entry = ctx.sessionManager.getBranch().findLast((one) => one.type === "custom" && one.customType === ENTRY && (one.data as Saved).id === child.id);
+    const here = entry?.type === "custom" ? this.stopsOf(entry.data as Saved).filter(({ kind }) => kind === "unknown") : [];
+    const own = open.filter(({ id }) => id === child.id);
+    const read = own.filter(({ by, from }) => here.some((stop) => stop.by === by && (from.length ? from.some((text) => stop.of.includes(text)) : stop.of.length === 0)));
+    return read.length ? read : own;
   }
 
   private withAnswer(text: string, call = "", child?: Child): { text: string; stands: Standing[] } {
@@ -512,19 +508,21 @@ export class Manager {
     const stands = this.standing([wanted], child);
     if (rest !== text && !stands.some(({ kind, of }) => kind !== "over" || of.includes(wanted))) return { text, stands: this.standing([digest(text)], child) };
     const open = stands.filter(({ kind, atWork }) => kind === "unknown" && !atWork);
+    const meant = new Set([...(child ? this.meant(child, open) : []), ...open.filter(({ id }) => id !== child?.id)]);
     const kind = open.length && says !== undefined ? saidToBe(says) : undefined;
-    if (!kind || says === undefined) return { text: rest, stands };
-    for (const one of open) {
-      one.kind = kind;
+    // A refusal quotes the end that the next word is about.
+    if (!kind || says === undefined) return { text: rest, stands: [...stands.filter((one) => meant.has(one)), ...stands.filter((one) => !meant.has(one))] };
+    const of = [...new Map([...meant].map(({ id, by, from }): [string, Answered] => [[id, by, ...from].join(" "), { id, by, of: from }])).values()];
+    for (const one of of) {
       const known = this.children.get(one.id);
       if (!known) continue;
-      known.stops = [...(known.stops ?? []).filter((stop) => stop.by !== one.by), bare(one)];
+      known.stops = saidOf(known.stops ?? [], one, kind);
       if (!standsIn(known)) delete known.stop;
       this.save(known);
     }
-    const answer: Answer = { kind, said: says, of: open.map(({ id, by }) => ({ id, by })) };
+    const answer: Answer = { kind, said: says, of };
     this.write((pi) => pi.appendEntry(ANSWER, answer));
-    return { text: rest, stands };
+    return { text: rest, stands: this.standing([wanted], child) };
   }
 
   launch(request: LaunchRequest): Launched {
@@ -1010,13 +1008,19 @@ export class Manager {
       child.stops = withStops(child.stops, stands);
       this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });
+      // What a summary has of the child's record: each text that the child had read when pi asked for it.
+      let summed = textsOf(child);
+      const summing = (unread: readonly string[]): void => {
+        summed = textsOf(child);
+        for (const text of unread) summed.splice(summed.lastIndexOf(digest(text)), 1);
+      };
       const heard = (message: AnswerEnd, through: boolean, sent?: boolean): void => {
-        follow(child, message, through, sent === false ? unanswered : textsOf(child));
+        follow(child, message, through, sent === undefined ? textsOf(child) : sent ? summed : unanswered);
         if (sent === undefined) return;
         child.part = [child.part![0], this.sizeOf(child)];
         this.save(child);
       };
-      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), heard, () => this.heed(child));
+      child.pass = new Pass(this.launchOf(child, pi, ctx), messages.join("\n\n"), () => this.changed(), (outcome) => this.end(child, outcome), heard, () => this.heed(child), summing);
     } catch (error) {
       if (error instanceof StoppedBrief && child.passes === 1) [child.stop, child.stops] = [error.stop, []];
       queueMicrotask(() => this.end(child, { state: "failed", text: "", error: (error as Error).message }));
