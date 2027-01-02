@@ -13,7 +13,7 @@ import { givenBy, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, ladderOrder, orderApart, parseModelRequest, refOf } from "./models.ts";
 import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, type RoleDirs, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
-import { type Ended as AnswerEnd, type Stop, holding, isWhole, kindOf, parted, saidToBe, stepBehind, stopIn, stopsAfter, withStop } from "./stops.ts";
+import { type Ended as AnswerEnd, type Stop, endOf, holding, isWhole, parted, saidToBe, stepBehind, stopIn, stopsAfter, withStop } from "./stops.ts";
 import { inert, tag } from "./tags.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
 
@@ -443,20 +443,21 @@ export class Manager {
     const { stops, stop: words, state, ran, model, part } = child;
     if (stops || (words === undefined && state !== "failed" && state !== "stopped")) return stops ?? [];
     const seen = this.replay({ ...child, stops: [] as Stop[] }, part?.[0]).stops;
-    const kind = words === undefined ? "declined" : kindOf(words);
+    const kind = words === undefined ? "declined" : (endOf({ stopReason: "error", errorMessage: words })?.kind ?? "unknown");
     if (seen.length || words === undefined || kind === "declined") return seen;
     return [...new Set([model, (ran ?? { model }).model].map(familyOfRef))].map((by) => ({ by, kind, words, of: textsOf(child) }));
   }
 
   private records(): SessionRecord[] {
     const { ctx } = this.live();
-    const all: SessionRecord[] = [...ctx.sessionManager.getEntries()];
+    let all: SessionRecord[] = ctx.sessionManager.getEntries();
     const seen = new Set<string>();
     for (let from = ctx.sessionManager.getHeader()?.parentSession; from !== undefined && !seen.has(from); ) {
       seen.add(from);
       const above: SessionRecord[] = [];
       readRecords<SessionRecord>(from, (head) => head.startsWith('{"type":"session"') || [ENTRY, ANSWER].some((type) => head.startsWith(`{"type":"custom","customType":"${type}"`)), (record) => void above.push(record));
-      all.unshift(...above);
+      // A session can hold more records than a call takes arguments.
+      all = above.concat(all);
       from = above.find((record) => record.type === "session")?.parentSession;
     }
     // A fork begins with the records of the session above it, so each counts where it stands first.
@@ -470,7 +471,12 @@ export class Manager {
     const said = new Map<string, Stop["kind"]>();
     const asked = (one: Saved): boolean => one.id === child?.id || textsOf(one).some((text) => texts.includes(text));
     const take = ({ id, name }: Saved, stops: readonly Stop[] = [], atWork = false): void => {
-      for (const stop of stops) if (stop.kind === "harm" || found.get(`${id} ${stop.by}`)?.kind !== "harm") found.set(`${id} ${stop.by}`, { ...stop, id, name, atWork });
+      for (const stop of stops) {
+        const before = found.get(`${id} ${stop.by}`);
+        // Two forks can each have a pass of one child, and the record of the one has not what the provider stopped in the other. So texts are joined.
+        const one = before && stop.kind !== "over" ? withStop([bare(before)], stop)[0]! : before?.kind === "harm" ? bare(before) : stop;
+        found.set(`${id} ${stop.by}`, { ...one, id, name, atWork });
+      }
     };
     for (const { customType, data } of this.records()) {
       if (customType === ENTRY) {

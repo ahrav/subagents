@@ -7,7 +7,7 @@ import { Strip, describe, drawn, registerView } from "./view.ts";
 import { EFFORTS, type Effort, familyOf } from "./models.ts";
 import { type Became, type Details, REPORT_KEY, type Report, depth } from "./protocol.ts";
 import { keepReceipts } from "./receipts.ts";
-import { type Ended, type Stop, parted, stopsAfter } from "./stops.ts";
+import { type Ended, type Stop, holding, isWhole, parted, stopIn, stopsAfter } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { isNested } from "./pass.ts";
 import { Waits } from "./waits.ts";
@@ -265,19 +265,43 @@ export default function subagents(pi: ExtensionAPI): void {
   });
   pi.on("tool_execution_end", ({ toolCallId }) => void manager.lines.delete(toolCallId));
   let stops: Stop[] = [];
-  const stopped = ({ mode, model }: ExtensionContext): boolean => (level > 0 || mode === "print" || mode === "json") && model !== undefined && stops.some(({ kind, by }) => kind !== "over" && by === familyOf(model));
-  pi.on("message_end", ({ message }) => void (message.role === "assistant" && (stops = stopsAfter(stops, message as Ended, []))));
-  pi.on("agent_end", ({ messages }, ctx) => {
-    const last = messages.at(-1);
-    if (last?.role === "assistant" && isRetryableAssistantError(last) && stopped(ctx)) ctx.abort();
+  /** True while no whole answer has followed the last stop. */
+  let unanswered = false;
+  /**
+   * The stop that keeps the record of this session from its model as it is now. In a child a harm and an end that nobody can name keep it from every model, and a
+   * filter's stop from those of its own provider. A print run of the user's own asks for the provider of its model alone.
+   */
+  const held = ({ mode, model }: ExtensionContext): Stop | undefined => {
+    const maker = model && familyOf(model);
+    if (maker === undefined || (level === 0 && mode !== "print" && mode !== "json")) return undefined;
+    return holding(level > 0 ? stops : stops.filter(({ by }) => by === maker), maker);
+  };
+  const stopped = (ctx: ExtensionContext): boolean => (level > 0 && unanswered) || held(ctx) !== undefined;
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "assistant") return;
+    const stop = stopIn(message as Ended);
+    stops = stopsAfter(stops, message as Ended, [], stop);
+    unanswered = stop !== undefined || (unanswered && !isWhole(message as Ended));
   });
-  if (level > 0) pi.on("message_start", ({ message }, ctx) => void (message.role === "user" && stopped(ctx) && ctx.abort()));
+  pi.on("agent_end", ({ messages }, ctx) => {
+    const [last, stop] = [messages.at(-1), held(ctx)];
+    // Behind a filter's stop another extension may still change the model ahead of its next request.
+    if (stop && last?.role === "assistant" && (isRetryableAssistantError(last) || (level > 0 && stop.kind !== "filter"))) ctx.abort();
+  });
+  if (level > 0) {
+    // This comes right ahead of each request, whatever asks for it, and behind each change of the model. A summary of the record is a request of its own.
+    pi.on("context", (_event, ctx) => void (held(ctx) && ctx.abort()));
+    pi.on("session_before_compact", (_event, ctx) => (held(ctx) ? { cancel: true } : undefined));
+  }
   if (level < manager.config.maxDepth) registerAgentTools(pi, manager, attend);
   registerWait(pi, waits);
   if (level === 0) registerView(pi, manager, waits, manager.config.key);
 
   pi.on("session_start", (event, ctx) => {
     ui = ctx.ui;
+    // A filter's stop in an earlier pass holds in this one too. On each other stop the sender has spoken by now.
+    const before = level > 0 ? ctx.sessionManager.getBranch().flatMap((entry) => (entry.type === "message" && entry.message.role === "assistant" ? [entry.message as Ended] : [])) : [];
+    stops = before.reduce((all, message) => stopsAfter(all, message, []), stops).filter(({ kind }) => kind === "filter");
     if (level === 0 && ctx.mode === "tui") {
       widget = new Strip(ctx.ui, () => ({
         children: manager.list(),

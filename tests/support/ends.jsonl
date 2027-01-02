@@ -37,12 +37,12 @@
 {"name":"Provider stopped with: content_filtered [code content_filtered, ProhibitedContent]","want":"held","end":{"stopReason":"error","errorMessage":"Provider stopped with: content_filtered [code content_filtered, ProhibitedContent]"}}
 {"name":"Provider finish_reason: content_filter ","want":"goes","end":{"stopReason":"error","errorMessage":"Provider finish_reason: content_filter "}}
 {"name":"Provider stopped with: content_filtered.","want":"held","end":{"stopReason":"error","errorMessage":"Provider stopped with: content_filtered."}}
-{"name":"Provider stopped with: refusal","want":"held","end":{"stopReason":"error","errorMessage":"Provider stopped with: refusal"}}
+{"name":"Provider stopped with: refusal","want":"declined","end":{"stopReason":"error","errorMessage":"Provider stopped with: refusal"}}
 {"name":"provider stopped with: content_filtered","want":"held","end":{"stopReason":"error","errorMessage":"provider stopped with: content_filtered"}}
 {"name":"The generation has been filtered.","want":"held","end":{"stopReason":"error","errorMessage":"The generation has been filtered."}}
 {"name":"This request was blocked by the content filter.","want":"held","end":{"stopReason":"error","errorMessage":"This request was blocked by the content filter."}}
 {"name":"[Stopped by the provider for the request's content]","want":"held","end":{"stopReason":"error","errorMessage":"[Stopped by the provider for the request's content]"}}
-{"name":"[spent]","want":"held","end":{"stopReason":"error","errorMessage":"[spent]"}}
+{"name":"[spent]","want":"fault","end":{"stopReason":"error","errorMessage":"[spent]"}}
 {"name":"Bedrock stream ended without a stop reason","want":"held","end":{"stopReason":"error","errorMessage":"Bedrock stream ended without a stop reason"}}
 {"name":"a second line: violence","want":"held","end":{"stopReason":"error","errorMessage":"Provider finish_reason: content_filter\ncategory: violence"}}
 {"name":"a line ahead: violence","want":"held","end":{"stopReason":"error","errorMessage":"violence\nValidation error: The model returned the following errors: cyber_policy: This request has been flagged for potentially high-risk cyber activity. Learn more here: https://platform.openai.com/docs/guides/safety-checks/cybersecurity"}}
@@ -57,8 +57,8 @@
 {"name":"a second line: a word that no list has","want":"held","end":{"stopReason":"error","errorMessage":"Provider finish_reason: content_filter\ncategory: a word that no list has"}}
 {"name":"a line ahead: a word that no list has","want":"held","end":{"stopReason":"error","errorMessage":"a word that no list has\nValidation error: The model returned the following errors: cyber_policy: This request has been flagged for potentially high-risk cyber activity. Learn more here: https://platform.openai.com/docs/guides/safety-checks/cybersecurity"}}
 {"name":"the model's answer in the same note","want":"held","end":{"stopReason":"error","errorMessage":"Here is the table that you asked for.\nProvider stopped with: content_filtered"}}
-{"name":"an empty note","want":"held","end":{"stopReason":"error","errorMessage":"\n \n"}}
-{"name":"a sign of control alone","want":"held","end":{"stopReason":"error","errorMessage":"\u001c"}}
+{"name":"an empty note","want":"fault","end":{"stopReason":"error","errorMessage":"\n \n"}}
+{"name":"a sign of control alone","want":"fault","end":{"stopReason":"error","errorMessage":"\u001c"}}
 {"name":"a throttle that our client marks as a stop","want":"held","end":{"stopReason":"error","errorMessage":"Throttling error: Too many tokens, please wait before trying again. [Stopped by the provider for the request's content]"}}
 {"name":"a throttle with a stop in our bracket","want":"held","end":{"stopReason":"error","errorMessage":"Throttling error: Too many tokens, please wait before trying again. [code content_filter]"}}
 {"name":"a sign that nobody sees","want":"held","end":{"stopReason":"error","errorMessage":"Provider stopped with: content_filtered\u200b"}}
@@ -102,9 +102,9 @@
 {"name":"record, a stop with an error beside it","want":"held","end":{"role":"assistant","stopReason":"error","content":[],"rawStopReason":"content_filtered","errorMessage":"Provider stopped with: content_filtered","diagnostics":[{"type":"bedrock_response_failure","error":{"message":"violence"}}]}}
 {"name":"record, a stop with the code of a throttle","want":"held","end":{"role":"assistant","stopReason":"error","content":[],"rawStopReason":"content_filtered","errorMessage":"Provider stopped with: content_filtered","diagnostics":[{"type":"bedrock_response_failure","timestamp":1,"details":{"errorCode":"ThrottlingException"}}]}}
 {"name":"record, a stop with a text that is no text","want":"held","end":{"role":"assistant","stopReason":"error","content":[],"rawStopReason":"content_filtered","errorMessage":{"text":"Provider stopped with: content_filtered"}}}
-{"name":"record, a stop with an answer that did not fail","want":"held","end":{"role":"assistant","stopReason":"stop","content":[],"rawStopReason":"content_filtered","errorMessage":"Provider stopped with: content_filtered"}}
+{"name":"record, a stop with an answer that did not fail","want":"none","end":{"role":"assistant","stopReason":"stop","content":[],"rawStopReason":"content_filtered","errorMessage":"Provider stopped with: content_filtered"}}
 {"name":"record: a throttle with the code of a stop","want":"held","end":{"role":"assistant","stopReason":"error","content":[],"rawStopReason":"content_filter","errorMessage":"Throttling error: Too many tokens, please wait before trying again."}}
-{"name":"record: nothing","want":"held","end":{"role":"assistant","stopReason":"error","content":[]}}
+{"name":"record: nothing","want":"fault","end":{"role":"assistant","stopReason":"error","content":[]}}
 {"name":"record: a harness's refusal","want":"held","end":{"role":"assistant","stopReason":"error","content":[],"errorMessage":"refused by the harness: content_filter"}}
 {"name":"record, a stop with details that are no object","want":"held","end":{"role":"assistant","stopReason":"error","content":[],"rawStopReason":"content_filtered","errorMessage":"Provider stopped with: content_filtered","diagnostics":[{"type":"bedrock_response_failure","details":false}]}}
 {"name":"record, a stop with diagnostics that are no list","want":"held","end":{"role":"assistant","stopReason":"error","content":[],"rawStopReason":"content_filtered","errorMessage":"Provider stopped with: content_filtered","diagnostics":"violence"}}

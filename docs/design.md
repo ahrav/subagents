@@ -26,7 +26,7 @@ The design follows a review of how subagent tools were used across a large set o
 | `roles.ts` | Role files: packaged, user, project |
 | `models.ts` | Model lookup, families, effort levels |
 | `stops.ts` | The kinds of a provider's stop, and which models each holds a brief back from |
-| `known-stops.ts` | The lines and codes by which providers name a content filter or a cyber policy |
+| `known-stops.ts` | The lines and codes by which providers name a content filter or a cyber policy, the words of a model's own decline, and the lines whose cause nobody can tell |
 | `manager.ts` | Launch, queue, stop, resume, records |
 | `pass.ts` | One pass of one child: steering, progress, verdict |
 | `tools.ts` | Which extensions and tool names a role needs in a child |
@@ -77,19 +77,19 @@ The design follows a review of how subagent tools were used across a large set o
 15. A provider's stop is the reason of a pass until a whole answer follows it. A fault,
     an abort, an empty answer, one that was cut at a limit and a message that an
     extension takes leave it standing.
-16. One stop is the word of one provider on the texts that one child had sent it and
-    that no answer had followed. The provider is the maker of the model, whichever host
-    serves it. The stop counts in this session, its later runs and its forks, also where
-    those go on from a point ahead of it. Three facts change it: a later stop of that
-    provider in that child, and then the stricter kind stands for the texts of both; a whole
-    answer of that provider in that child; and the word of the sender, where nobody could
-    name the kind (rule 39). Nothing ends a stop for a named harm. A message to a child
-    counts as a text until an answer follows it, and messages that went out as one text
-    count together too. One function gives the stops that stand behind a text and behind the
-    record of the child that would send it. A call asks it, each start asks it, and each
-    brief and message asks it again once the child has said where its model is, right ahead
-    of the request. While a stopped child is still at work, a call with its brief goes
-    nowhere. Rules 38 to 41 say what goes out behind a stop.
+16. One stop is the word of one provider on the texts that one child had sent it and that no
+    answer had followed. The provider is the maker of the model, whichever host serves it.
+    The stop counts in this session, its later runs and its forks, also where those go on
+    from a point ahead of it. Three facts change it: a later stop of that provider in that
+    child, and then the stricter kind stands for the texts of both, also where two forks
+    each had a pass of the child; a whole answer of that provider in that child; and the
+    word of the sender, where nobody could name the kind (rule 39). Nothing ends a stop for
+    a named harm. A message to a child counts as a text until an answer follows it, and
+    messages that went out as one text count together too. One function gives the stops that
+    stand behind a text and behind the record of the child that would send it. A call asks
+    it, each start asks it, and each brief and message asks it again once the child has said
+    where its model is, right ahead of the request. While a stopped child is still at work,
+    a call with its brief goes nowhere. Rules 38 to 41 say what goes out behind a stop.
 17. A child gets the session's word on trust, a yes or a no, in the session's own
     folder alone.
 18. A brief goes to a provider that the call, a role file of the user, a setting or
@@ -170,36 +170,59 @@ The design follows a review of how subagent tools were used across a large set o
 37. Foreground calls of one message run side by side, and the model takes its next step
     with the results of all of them. The text of `Agent` rests on this where it tells the
     model to collect the reports that belong together.
-38. An end is a content filter's or a cyber policy's only where each of its lines and
-    fields is known whole and all of them name one code. `known-stops.ts` holds the lines and
-    the codes, and a typed reason alone counts where it is one of those. An extension can
-    write `Provider stopped with: content_filtered` over any end. So that sentence counts only
-    beside the typed reason, or beside a known text or code of the provider, and the record
-    keeps the typed reason. The brief then goes out, unchanged and at once, to a model of
-    another provider: the one that the call names, or else the next one in the order that
-    `Agent` follows anyway. An end that names a harm closes the brief to every model. Any
-    other end that reads as a stop is a question to the sender. So a word that the list of
-    harms lacks leads to a question, and to no second request. The model's own decline is no
-    stop and holds nothing back. The result and each refusal give the next step, and none
-    asks for other words.
-39. An end that reads as a stop and that nobody can name holds a brief back from every model
-    until its sender says what it was. An answer of another provider in the same child says
-    nothing of it. The sender puts the line `fault:` ahead of the same brief. A content filter
-    or a cyber policy opens the way to other providers, and a cause that is no stop opens it
-    to all. A named harm closes it, also in quotes. Silence, a doubt and a line that says none
-    of these open nothing. A line counts once, and for an end that came ahead of it. The child
-    does not get the line.
+38. One function says which end is which, and it reads all evidence first: the text, the
+    typed reason, pi's own note on a failed answer, and each other field and note. Then the
+    first of these counts. (a) A content filter or a cyber policy, only where each line and
+    field is known whole and one code stands in all of them, also in a bracket behind a
+    line. `known-stops.ts` holds the lines and the codes. A typed reason alone counts where
+    it is one of those, and so does a code in pi's note in the one form that pi gives it. An
+    extension can write `Provider stopped with: content_filtered` over any end. So that
+    sentence counts only beside the typed reason, or beside a known text or code of the
+    provider, and the record keeps the typed reason. The brief then goes out, unchanged and
+    at once, to a model of another provider: the one that the call names, or else the next
+    one in the order that `Agent` follows anyway. (b) An ordinary fault, where nothing
+    speaks of a stop. It holds nothing back, and a child tries again as pi does. A throttle,
+    an outage and a lost connection are one whatever exception carries them, and whatever
+    code stands beside them that names no harm. (c) A harm that is named. It closes the
+    brief to every model. (d) The model's own decline, in words that are known as one. It is
+    no stop and holds nothing back. (e) Anything else is a question to the sender: words
+    that read as a stop, a reason, a category or a code that nobody knows, a 400 without a
+    body, and a stream of Bedrock that ended without a reason. So a word that the list of
+    harms lacks leads to a question, and to no second request. The result and each refusal
+    give the next step, and none asks for other words.
+39. An end that nobody can name holds a brief back from every model until its sender says
+    what it was. An answer of another provider in the same child says nothing of it. The
+    sender puts the line `fault:` ahead of the same brief. A content filter or a cyber
+    policy opens the way to other providers, and a cause that is no stop opens it to all,
+    where the line affirms it. A named harm closes it, also in quotes. Silence, a doubt, a
+    cause that the line rules out and a line that says none of these open nothing. A line
+    counts once, and for an end that came ahead of it. The child does not get the line.
 40. A message to a child would send its whole record, so it goes to none whose model the
     stop holds back, at work or not. A child that has gone on to another provider goes on
-    there. The order of models that its extensions get leaves out each provider that
-    stopped something in its record. In the child itself no notice, no message in line and
-    no new try of pi goes to the provider that stopped it, and the result names each message
-    that was not read. Neither a wait nor a child of its own holds a stopped child open. A
-    print run whose own model was stopped ends with that error in the same way. An
-    interactive session goes on, since its user reads the stop.
+    there. The order of models that its extensions get leaves out each provider that stopped
+    something in its record. In the child itself a harm and an end that nobody can name hold
+    the record back from every model, and a filter's stop holds it back from its own
+    provider, in each later pass too. The child asks that right ahead of each request,
+    whatever asks for it: a notice, a message in line, a new try of pi, a summary of a full
+    context, or an extension. So an extension can take a child on to another provider behind
+    a filter's stop alone. The result names each message that was not read. Where no whole
+    answer has followed a stop, the pass ends as soon as the child settles: neither a wait
+    nor a child of its own holds it open, also where an extension gave it another model. A
+    print run whose own model was stopped ends with that error in the same way, unless
+    another extension asks for a next request. An interactive session goes on, since its
+    user reads the stop.
 41. A record of an earlier version has the words of a stop alone, and some stops it does not
     have. Where such a child failed or was stopped, its session file tells the kind and the
     provider. Where that file is gone, the words do.
+
+## Known limits
+
+- A child that answered a brief whole goes on at its provider, also where that provider stopped the same brief in another
+  child later.
+- A session that keeps no file hands its stops to no child, so a child of its child can send a brief again that was stopped
+  above it.
+- A record of an earlier version names no stop that an answer followed in the same pass, so a harm that was named there
+  closes nothing.
 
 ## Plan
 

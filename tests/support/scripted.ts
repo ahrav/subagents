@@ -1,7 +1,7 @@
 // The provider `scripted` answers from a script inside the conversation. The last user or custom message that holds
 // `SCRIPT:<json>` sets the steps, and the count of assistant messages after it picks the step. Past the last step it says "DONE".
-// A step is { text?, tools?: [{ name, arguments }], delayMs?, until?, error?, raw?, at?, times?, stop?, hang? }. `times` limits `error` to the first requests of the
-// process, and `at` to models whose id has that text. `raw` is the typed reason beside `error`. `until` names a file that the answer waits for.
+// A step is { text?, tools?: [{ name, arguments }], delayMs?, until?, error?, raw?, fields?, at?, times?, stop?, hang? }. `times` limits `error` to the first requests of the
+// process, and `at` to models whose id has that text. `raw` is the typed reason beside `error`, and `fields` are further fields of that answer. `until` names a file that the answer waits for.
 // Each request is appended to SCRIPT_LOG, with what the conversation so far has of failed calls (`errors`), of calls without a result (`missing`) and of
 // lines on a child's extensions and process (`faults`). One whose signal was aborted ahead of it never goes out and has `cut`. SCRIPT_LOG.nested has the failed calls that tools made. With SCRIPT_SECOND a provider `second` answers in the same way.
 import * as fs from "node:fs";
@@ -68,10 +68,11 @@ export default function (pi: any) {
       };
       const run = () => {
         if (options?.signal?.aborted) return fail("aborted");
-        if (step.error && m.id.includes(step.at ?? "") && failures++ < (step.times ?? Infinity)) {
+        if ((step.error || step.fields) && m.id.includes(step.at ?? "") && failures++ < (step.times ?? Infinity)) {
           // pi's adapters set the field together with such a sentence.
           const raw = step.raw ?? /^Provider (?:stopped with|finish_reason): (\w+)$/.exec(step.error)?.[1];
           if (raw) message.rawStopReason = raw;
+          Object.assign(message, step.fields);
           return fail("error", step.error);
         }
         stream.push({ type: "start", partial: message });

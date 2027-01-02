@@ -71,21 +71,25 @@ What a child writes through `bash` goes past this check, and so does a child who
   | What ended the child | The same brief, unchanged |
   |---|---|
   | A content filter or a cyber policy, where the package knows each line of the end whole | Goes out at once to a model of another provider, and never again to one that stopped it |
-  | A harm that the provider names, such as weapons or fraud, also beside a filter's code | Goes to no model |
-  | Any other end that reads as a stop | Goes to no model until you say what the end was |
-  | The model's own decline | Goes out to any model. It is no stop of a provider |
+  | A harm that the provider names, such as weapons or fraud, also beside a filter's code or in a field of the answer | Goes to no model |
+  | Any other end that reads as a stop, and a reason, a category or a code that nobody knows | Goes to no model until you say what the end was |
+  | The model's own decline, in words known as one | Goes out to any model. It is no stop of a provider |
+  | A throttle, an outage, a lost connection or another ordinary fault | Goes out to any model. pi has tried it again in the child |
 
   The provider is the maker of the model, whichever host serves it. Where the call names no model, `Agent` takes the
   next one of another provider. While the stopped child is still being sent again, a call with its brief is refused.
 - **An end that nobody can name.** Call `Agent` with the same brief and a line of its own ahead of it. `fault: content filter`
   is for a content filter or a cyber policy, and the brief goes to another provider. `fault: ` with the cause, such as
   `fault: the connection broke`, is for an end that was no stop, and the brief goes out. A harm that the line names closes
-  the brief. A line that is not sure changes nothing. The subagent does not get the line. Where your provider's filter
-  always says the same, add its line to `src/known-stops.ts`, and nobody is asked again.
+  the brief. A line that is not sure changes nothing, and neither does one that says what the end was not. The subagent does
+  not get the line. Where your provider's filter always says the same, add its line to `src/known-stops.ts`, and nobody is
+  asked again.
 - **A message to a child behind a stop** would send the stopped request again, so it is refused. Where the child has gone on
   to another provider, the message goes there, behind an end that nobody can name once you have said what it was.
 - **A child behind a stop gives its result at once.** A `wait_for` of it and its own subagents end with it. pi does not try
-  such a request again in a child, also where the words read as a throttle.
+  such a request again in a child, also where the words read as a throttle. Behind a content filter or a cyber policy an
+  extension of the child can take it on to another provider. Behind a harm, and behind an end that nobody can name, no
+  request that an extension asks for goes out.
 - **An extension throws in a child.** The result names it. When a child's process ends badly behind a whole answer, the
   child is done and the result says how the process ended.
 - **Rate limits.** After three in ten minutes a child goes one effort level down, to `high` at the lowest. It goes up

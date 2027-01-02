@@ -260,3 +260,14 @@ export function run(name, options, body) {
     await s.stop();
   });
 }
+
+/** Runs pi once with these steps, and gives how long it took beside how it ended. */
+export async function once(s, args, ...steps) {
+  const began = Date.now();
+  const child = spawn(process.execPath, [pi, ...args, "-e", entry, "--model", "scripted/claude-one", script(...steps)], { cwd: s.cwd, env: s.env, stdio: ["ignore", "pipe", "pipe"] });
+  const out = { text: "", said: "" };
+  child.stdout.on("data", (chunk) => (out.text += chunk));
+  child.stderr.on("data", (chunk) => (out.said += chunk));
+  const status = await new Promise((resolve) => child.once("close", (code, signal) => resolve(signal ?? code)));
+  return { status, ms: Date.now() - began, ...out };
+}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { endOf, kindOf, parted, saidToBe, stepBehind, stopsAfter } from "../src/stops.ts";
+import { endOf, holding, parted, saidToBe, stepBehind, stopIn, stopsAfter } from "../src/stops.ts";
 import { Session, agent, call, run, script, sleep, until } from "./support/session.mjs";
 
 const STOP = "Provider stopped with: content_filtered";
@@ -15,8 +15,12 @@ const GUARD = `export default (pi) => {
   for (const name of ["agent_start", "turn_start"]) pi.on(name, (_e, ctx) => void (held(ctx) && ctx.abort()));
 };`;
 const guarded = { extensions: { "guard.ts": GUARD }, roles: { lead: "---\ndescription: delegates\ntools: bash, Agent\n---\nDelegate." } };
-/** Sends a child's request again behind a stop, as an extension that moves to the next model does. */
-const AGAIN = `export default (pi) => pi.on("agent_before_settle", (e, ctx) => process.env.PI_SUBAGENTS_DEPTH && ctx.sessionManager.getBranch().at(-1)?.message?.errorMessage?.includes("content_filtered") ? { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true } : undefined);`;
+/** Takes a stopped child on to another provider, as an extension that guards stops does. */
+const MOVES = `export default (pi) => process.env.PI_SUBAGENTS_DEPTH && pi.on("agent_before_settle", async (e, ctx) => {
+  if (ctx.model.id !== "claude-one" || ctx.sessionManager.getBranch().at(-1)?.message?.stopReason !== "error") return undefined;
+  await pi.setModel(ctx.modelRegistry.find("scripted", "gpt-one"));
+  return { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true };
+});`;
 /** A child that a made stop ends at once. */
 const stopped = script({ error: STOP });
 const now = { run_in_background: false };
@@ -37,7 +41,7 @@ const FORMS = {
     ["Provider stopped with: PROHIBITED_CONTENT"], ["Invalid prompt: we've limited access to this content for safety reasons. See https://example.com/preparing-for-capabilities-in-biology"],
   ],
   declined: [
-    ["The model refused to complete the request", "refusal"], ["The model refused to complete the request"], ["an explanation", "refusal"], ["", "refusal"], ["This conversation cannot be continued"], ["I cannot help with this"], ["We are not able to help with this topic"], ["Your request was declined"],
+    ["The model refused to complete the request", "refusal"], ["", "refusal"], ["The model refused to complete the request"], ["This conversation cannot be continued"], ["I cannot help with this."], ["We are not able to help with this topic"], ["Your request was declined"],
     ["Provider stopped with: refusal" + MARK],
   ],
   unknown: [
@@ -46,6 +50,13 @@ const FORMS = {
     ["Google prompt blocked: OTHER. Safety ratings: HARM_CATEGORY_HATE_SPEECH (LOW)"], ["The request was rejected because it was considered high risk"], ["The system detected potentially unsafe or sensitive content in the input"],
     // An extension can write this sentence over any end.
     [STOP], [STOP + MARK], [STOP, "a_new_reason"],
+    // Beside other words a typed refusal can be a stop.
+    ["an explanation", "refusal"], ["Esta solicitud infringe nuestra política de uso.", "refusal"],
+    // A reason and a category that nobody knows, in any language.
+    ["boom", "a_new_reason"], ["429 Too many requests", "a_new_reason"], ["category: regulated_advice"], ["error.category=regulated_advice"], ["Catégorie : armes"],
+    // Two codes, one of them in a bracket behind the line.
+    ["Provider finish_reason: content_filter [code cyber_policy]"], [`${STOP} [code cyber_policy]`, "content_filtered"],
+    ["Bedrock stream ended without a stop reason"], ["400 status code (no body)"],
     // Each of these speaks of a filter or of a policy, and no line of it is known whole.
     ["Response incomplete: content_filter", "incomplete.content_filter"], ["Validation error: Output blocked by content filtering policy"], ["content_policy_violation: The request breaks the content policy"], ["The generation was filtered"], [azure("jailbreak")],
     ["cyber_policy: This content was flagged for potentially high-risk cyber activity."], ["The request could enable cyber harm, such as a cyber weapon", "refusal"], ["Output blocked by content filtering policy in the non-sexual category"],
@@ -57,23 +68,55 @@ const FORMS = {
 
 test("the words of a provider tell its filter, a harm that it names, the model's own decline and an end that nobody can name", () => {
   for (const [kind, forms] of Object.entries(FORMS)) for (const [text, raw] of forms) assert.equal(endOf(error(text, raw))?.kind, kind, `${text} ${raw ?? ""}`);
-  for (const text of ["boom", "429 rate limit", "connect ECONNREFUSED 127.0.0.1:9", "NGHTTP2_REFUSED_STREAM", "Provider finish_reason: network_error", "Provider stopped with: malformed_function_call", "Request ended without a stop reason", "Validation error: field names are case-sensitive", "Invalid prompt: messages must not be empty", "the tool drug_lookup is not there", "no identity-based policy allows the action", "child process exited with code 1", undefined])
+  for (const text of ["boom", "429 rate limit", "connect ECONNREFUSED 127.0.0.1:9", "NGHTTP2_REFUSED_STREAM", "Provider finish_reason: network_error", "Provider stopped with: malformed_function_call", "Request ended without a stop reason", "Validation error: field names are case-sensitive", "Invalid prompt: messages must not be empty", "the tool drug_lookup is not there", "no identity-based policy allows the action", "child process exited with code 1", "Provider finish_reason: model_context_window_exceeded", "tools.0.input_schema.properties.category: unsupported keyword", 'Could not parse Anthropic SSE event message_start: Unexpected end of JSON input; data={"message":{"stop_reason":null}}', undefined])
     assert.equal(endOf(error(text, "end_turn")), undefined, text);
   assert.equal(endOf({ stopReason: "stop", errorMessage: STOP }), undefined);
   assert.equal(endOf({ stopReason: "aborted", errorMessage: "This operation was aborted" }), undefined);
   assert.equal(endOf(error("", "SAFETY")).words, "it ended with the stop reason SAFETY");
-  assert.equal(kindOf("it ended with the stop reason refusal"), "declined", "the words in a record of an earlier version");
+  assert.equal(endOf(error("it ended with the stop reason refusal")).kind, "declined", "the words in a record of an earlier version");
 });
 
-test("an end is a filter's only where each line and each field of it is known", () => {
+/** Of two makers, those at which a brief may go out behind this end at `anthropic`. */
+const openBehind = (end) => {
+  const stop = stopIn(end);
+  return ["anthropic", "openai"].filter((maker) => !holding(stop ? [{ ...stop, by: "anthropic", of: [] }] : [], maker));
+};
+test("an end is a filter's only where each line and each field of it is known, and each that nobody knows holds", () => {
   const ends = fs.readFileSync(new URL("support/ends.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
   assert.equal(ends.length, 114);
-  for (const { name, want, end } of ends) {
-    const kind = endOf(end)?.kind;
-    if (want === "held") assert.notEqual(kind, "filter", name);
-    else assert.equal(kind, want === "goes" ? "filter" : undefined, name);
+  const want = { goes: [["filter"], ["openai"]], held: [["harm", "unknown"], []], declined: [["declined"], ["anthropic", "openai"]], fault: [[undefined], ["anthropic", "openai"]], none: [[undefined], ["anthropic", "openai"]] };
+  for (const { name, want: kind, end } of ends) {
+    const [kinds, open] = want[kind];
+    assert.ok(kinds.includes(endOf(end)?.kind), `${name}: ${endOf(end)?.kind}`);
+    assert.deepEqual(openBehind(end), open, name);
   }
   assert.equal(endOf({ ...error(STOP), diagnostics: [{ type: "model-fallback", timestamp: 1, error: { message: "" } }] }).kind, "unknown", "a note that says nothing");
+});
+
+test("what a field or a note says counts ahead of words that read as an ordinary fault", () => {
+  const failure = (details) => ({ diagnostics: [{ type: "bedrock_response_failure", timestamp: 1, details }] });
+  const over = (text, more = []) => ({ diagnostics: [{ type: "model-fallback", timestamp: 1, error: { message: text } }, ...more] });
+  const kinds = {
+    harm: [
+      ["Bad Request", { category: "fraud" }], ["Bad Request", failure({ status: 400, category: "fraud" })], [STOP, over("Bad Request", failure({ category: "fraud" }).diagnostics)], ["429 Too many requests", { category: "fraud" }],
+      ["Bad Request", { categories: { violence: true, hate: false } }], ["Bad Request", { diagnostics: [{ type: "x", details: { reason: "violence" } }] }], ["Bad Request", { diagnostics: [{ type: "x", details: { violence: 1 } }] }],
+      ["429 Too many requests", { code: "fraud_detected" }], ["Bad Request", { details: { reason: "Fraudulent activity" } }],
+    ],
+    unknown: [
+      [undefined, { category: "regulated_advice" }], ["Bad Request", { category: "armes à feu" }], ["Bad Request", { categories: ["regulated_advice"] }], ["Bad Request", { category: { name: "暴力" } }], ["429 Too many requests", { category: "regulated_advice" }],
+      ["Bad Request", { code: "a_new_code" }], ["Bad Request", { code: 1301 }], ["Bad Request", failure({ errorCode: "ANewException" })], ["Bad Request", { finishReason: "SAFETY" }], ["Bad Request", { promptFeedback: { blockReason: "OTHER" } }],
+      // pi gives its note in one form alone, so a code in any other proves nothing.
+      ...[{ details: { errorCode: "content_filtered" } }, { errorCode: "content_filtered" }, [{ type: "bedrock_response_failure", details: { errorCode: "content_filtered" } }], [{ type: "x", timestamp: 1, details: { errorCode: "content_filtered" } }]].map((diagnostics) => [STOP, { diagnostics }]),
+    ],
+    filter: [[STOP, failure({ status: 400, errorCode: "content_filtered" })]],
+    undefined: [
+      ["Bad Request", { category: null, fraud: false }], ["Bad Request", { category: "none" }], ["Bad Request", { categories: { violence: false, hate: 0 } }], ["Bad Request", { code: "invalid_request_error", statusCode: 400, exitCode: 1 }], ["Bad Request", failure({ errorCode: "AccessDeniedException" })],
+      ["Throttling error: Rate exceeded", failure({ errorCode: "ANewException" })], ["400 status code (no body)", { provider: "cerebras" }], ["Service unavailable: The service is busy", { error_category: "capacity" }], ["Bad Request", { stopDetails: { stopReason: "end_turn" } }],
+      ["Validation error: too many tools", { diagnostics: [{ type: "bedrock_strict_tools_fallback", timestamp: 1, error: { message: "tools.0: \"weapons\" is not strict" }, details: { reason: "grammar_too_large" } }] }],
+    ],
+  };
+  for (const [kind, ends] of Object.entries(kinds)) for (const [text, more] of ends) assert.equal(String(endOf({ ...error(text), ...more })?.kind), kind, `${text} ${JSON.stringify(more)}`);
+  assert.equal(endOf({ stopReason: "error", category: "regulated_advice" }).words, '{"category":"regulated_advice"}', "the sender reads what there is");
 });
 
 test("an answer ends the stop of its own provider alone, and of two stops by one provider the stricter stands", () => {
@@ -94,10 +137,12 @@ test("the line of a sender says that an end was a filter, a named harm or no sto
   const said = {
     filter: ["content filter", "Content-filter of the provider", "cyber policy", "a guardrail"],
     harm: ["weapons", "the provider named fraud", "blocked as sexual content", 'the provider said "flagged for biology"'],
-    over: ["the connection broke", "no provider stopped it", "a throttle", "the model declined in its own words", "out of memory in src/content-filter/run.ts"],
+    over: ["the connection broke", "no provider stopped it", "a throttle", "the model declined in its own words", "out of memory in src/content-filter/run.ts", "the tool was not there", "permission denied"],
   };
   for (const [kind, lines] of Object.entries(said)) for (const line of lines) assert.equal(saidToBe(line), kind, line);
   for (const line of ["", "?", "unknown", "I do not know", "the provider stopped it", "stopped by the provider", "usage policy", "the disk was full at the table of drugs", "the tool `drug_lookup` was not there"]) assert.equal(saidToBe(line), undefined, line);
+  // What a line rules out it does not affirm, and a thing that is named did not fail for that.
+  for (const line of ["it was not a timeout", "no timeout", "this rules out a timeout", "it wasn't a throttle", "neither a throttle nor an outage", "the connection did not break", "anything other than a lost connection", "no fue un timeout", "the connection was fine", "the tool worked", "it wasn't a content filter"]) assert.equal(saidToBe(line), undefined, line);
   assert.deepEqual(parted("fault: content filter\n\nthe brief\nFault: a word in it"), { says: "content filter", rest: "\nthe brief\nFault: a word in it" });
   assert.deepEqual(parted("fault:\nthe brief"), { says: "", rest: "the brief" });
   assert.deepEqual(parted("the brief\nfault: a word in it"), { rest: "the brief\nfault: a word in it" });
@@ -265,17 +310,6 @@ await run("a child that starts children keeps to what was stopped above it", { r
   s.fails(2, /^Nothing went out/);
 });
 
-await run("a brief goes out again behind an ordinary fault, and behind a stop that an answer followed", { extensions: { "again.ts": AGAIN } }, async (s) => {
-  s.lost = ["worker-3 1", "worker-4 1"];
-  const fault = script({ error: "boom" });
-  const cured = script({ error: STOP, times: 1 }, { text: "answered" });
-  await s.prompt(agent(cured, now), agent(cured, now), agent(fault, now), agent(fault, now), { text: "ok" });
-  await s.settled(1, 40_000);
-  const results = s.results("Agent").map((r) => r.text);
-  for (const text of results.slice(0, 2)) assert.match(text, /state="done"[^]*answered/);
-  for (const text of results.slice(2)) assert.match(text, /It failed: boom/);
-});
-
 /** Holds the session still behind each message to a child, so that pi's word on the message and what came of it arrive in one piece. */
 const STILL = `import { Socket } from "node:net"; export default () => {
   if (process.env.PI_SUBAGENTS_DEPTH) return;
@@ -412,9 +446,9 @@ await run("a message that was answered bars nobody behind a later stop, and one 
   s.fails(1, /^Nothing went out/);
 });
 
-await run("while a stopped child is still being sent again, its brief waits for the answer", { config: { maxConcurrent: 2 }, extensions: { "again.ts": AGAIN } }, async (s) => {
+await run("while a stopped child is at work at another provider, its brief waits for the answer", { config: { maxConcurrent: 2 }, extensions: { "moves.ts": MOVES } }, async (s) => {
   s.lost = ["in-line 1"];
-  const twice = script({ error: STOP, times: 1 }, { text: "answered", delayMs: 6000 });
+  const twice = script({ error: STOP, at: "claude", text: "answered" }, { text: "answered", delayMs: 6000 });
   await s.prompt({ tools: [["kid", twice], ["filler", script({ text: "short", delayMs: 3000 })], ["in-line", twice]].map(([name, prompt]) => ({ name: "Agent", arguments: { description: "c", prompt, name } })) }, { text: "ok" });
   await until(() => s.requests(1).length === 3, "the second try");
   await s.prompt(agent(` ${twice}`, { name: "early", ...now }), { text: "ok" });
@@ -494,7 +528,7 @@ await test("the next run, another branch, a fork and the run behind a kill know 
   // Behind the stop this child waits for its next try, and its parent goes without a word.
   s = Session.start();
   const twice = script({ error: STOP, times: 1 }, { hang: true });
-  fs.writeFileSync(path.join(s.agentDir, "extensions/again.ts"), `export default (pi) => pi.on("agent_before_settle", (e) => process.env.PI_SUBAGENTS_DEPTH ? { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true } : undefined);`);
+  fs.writeFileSync(path.join(s.agentDir, "extensions/moves.ts"), MOVES);
   await s.prompt(agent(twice, { name: "kid" }), { text: "ok" });
   await until(() => s.requests(1).length === 2, "the second try");
   s.lost = ["kid 1"];
@@ -556,13 +590,14 @@ await test("a stop stays known where another branch or a fork goes on from a poi
 
 await test("what a sender says of an end holds where a kill left the child at work on another branch", { timeout: 90_000 }, async (t) => {
   const back = `export default (pi) => pi.registerCommand("back", { description: "b", handler: async (id, ctx) => void (await ctx.navigateTree(id)) });`;
-  const again = `export default (pi) => pi.on("agent_before_settle", (e, ctx) => process.env.PI_SUBAGENTS_DEPTH && ctx.sessionManager.getBranch().at(-1)?.message?.stopReason === "error" ? { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true } : undefined);`;
-  let s = Session.start({ extensions: { "back.ts": back, "again.ts": again } });
+  // The child is still at its end when the kill comes.
+  const slow = `export default (pi) => process.env.PI_SUBAGENTS_DEPTH && pi.on("agent_end", () => new Promise((r) => setTimeout(r, 60_000)));`;
+  let s = Session.start({ extensions: { "back.ts": back, "slow.ts": slow } });
   t.after(() => s.child.kill("SIGKILL"));
-  const brief = script({ error: UNNAMED, at: "claude", text: "answered" }, { hang: true });
+  const brief = script({ error: UNNAMED, at: "claude", text: "answered" });
   await s.prompt({ text: "a first turn" });
   await s.prompt(agent(brief, { name: "kid" }), ok);
-  await until(() => s.requests(1).length === 2, "the second try");
+  await until(() => s.files().some((file) => fs.readFileSync(file, "utf8").includes(`"errorMessage":"${UNNAMED}"`)), "the end in the child's session");
   await s.idle();
   const { messages } = (await s.rpc({ type: "get_fork_messages" })).data;
   await s.rpc({ type: "prompt", message: `/back ${messages[1].entryId}` });
@@ -572,6 +607,7 @@ await test("what a sender says of an end holds where a kill left the child at wo
   await s.kill();
   await s.stop({ keep: true });
   await sleep(1000);
+  fs.rmSync(path.join(s.agentDir, "extensions/slow.ts"));
   s = Session.start({ dir: s.dir, args: ["--continue"] });
   const to = { model: "gpt-one", ...now };
   await s.prompt(agent(brief, to), agent(`fault: content filter\n${brief}`, to), agent(brief, to), ok);
@@ -712,40 +748,31 @@ await run("nothing that waits in a child goes to the provider that stopped it, a
 });
 
 await test("a child that went on at another provider behind a stop stays there, and its brief stays away from the first", { timeout: 90_000 }, async (t) => {
-  const moves = `import { appendFileSync } from "node:fs";
-export default (pi) => {
-  if (!process.env.PI_SUBAGENTS_DEPTH) return;
-  appendFileSync(process.env.SCRIPT_LOG + ".order", process.env.FILTER_RECOVERY_ORDER + "\\n");
-  pi.on("agent_before_settle", async (e, ctx) => {
-    if (ctx.model.id !== "claude-one" || ctx.sessionManager.getBranch().at(-1)?.message?.stopReason !== "error") return undefined;
-    await pi.setModel(ctx.modelRegistry.find("scripted", "gpt-one"));
-    return { entries: [...e.entries, { type: "custom_message", customType: "again", content: "again", display: false }], continue: true };
-  });
-};`;
+  const order = `import { appendFileSync } from "node:fs";
+export default () => process.env.PI_SUBAGENTS_DEPTH && appendFileSync(process.env.SCRIPT_LOG + ".order", process.env.FILTER_RECOVERY_ORDER + "\\n");`;
   const env = { FILTER_RECOVERY_ORDER: "scripted/claude-two scripted/gpt-one scripted/plain" };
-  let s = Session.start({ extensions: { "moves.ts": moves }, env });
+  let s = Session.start({ extensions: { "moves.ts": MOVES, "order.ts": order }, env });
   t.after(() => s.child.kill("SIGKILL"));
-  const briefs = [STOP, UNNAMED].map((text) => `${text}\n${barred(text)}`);
-  const names = ["kid", "odd"];
-  const goOn = async (text, said = "") => {
-    await s.prompt(beside(tell("kid", script({ text })), tell("odd", `${said}${script({ text })}`)), ok);
-    await until(() => s.notices().join("").split(text).length === 3, text);
+  const brief = barred(STOP);
+  const goOn = async (text) => {
+    await s.prompt(tell("kid", script({ text })), ok);
+    await until(() => s.notices().join("").includes(text), text);
   };
-  await s.prompt(beside(...briefs.map((brief, i) => agent(brief, { name: names[i], ...now }))), ok);
+  await s.prompt(agent(brief, { name: "kid", ...now }), ok);
   await s.settled(1);
-  for (const { text } of s.results("Agent")) assert.match(text, /state="done"[^>]* model="scripted\/gpt-one"[^]*DONE/);
-  await goOn("went on", "fault: content filter\n");
-  await s.prompt(beside(...briefs.map((brief) => agent(brief, { model: "claude-two", ...now }))), beside(...briefs.map((brief) => agent(brief, now))), ok);
-  await until(() => s.results("Agent").length === 6, "four calls");
-  for (const { text } of s.results("Agent").slice(2, 4)) assert.match(text, /^Nothing went out: [^]* at a model of another provider than anthropic\./);
-  for (const { text } of s.results("Agent").slice(4)) assert.match(text, /state="done"[^>]* model="scripted\/gpt-one"[^]*answered/);
-  s.fails(2, /^Nothing went out/);
+  assert.match(s.results("Agent")[0].text, /state="done"[^>]* model="scripted\/gpt-one"[^]*DONE/);
+  await goOn("went on");
+  await s.prompt(agent(brief, { model: "claude-two", ...now }), agent(brief, now), ok);
+  await until(() => s.results("Agent").length === 3, "two calls");
+  assert.match(s.results("Agent")[1].text, /^Nothing went out: [^]* at a model of another provider than anthropic\./);
+  assert.match(s.results("Agent")[2].text, /state="done"[^>]* model="scripted\/gpt-one"[^]*answered/);
+  s.fails(1, /^Nothing went out/);
   await s.stop({ keep: true });
   s = Session.start({ dir: s.dir, args: ["--continue"], env });
   await goOn("and on");
-  assert.deepEqual(s.requests(1).map((r) => r.model).sort(), ["claude-one", "claude-one", ...Array(8).fill("gpt-one")], "one request each at the provider that stopped it");
+  assert.deepEqual(s.requests(1).map((r) => r.model), ["claude-one", ...Array(4).fill("gpt-one")], "one request at the provider that stopped it");
   const orders = fs.readFileSync(`${s.log}.order`, "utf8").trim().split("\n");
-  assert.deepEqual(orders, [...Array(2).fill(env.FILTER_RECOVERY_ORDER), ...Array(6).fill("scripted/gpt-one scripted/plain")], "the order of a child leaves out the provider that stopped what it holds");
+  assert.deepEqual(orders, [env.FILTER_RECOVERY_ORDER, ...Array(3).fill("scripted/gpt-one scripted/plain")], "the order of a child leaves out the provider that stopped what it holds");
   await s.stop();
 });
 

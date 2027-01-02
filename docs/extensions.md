@@ -33,6 +33,9 @@ answer where it had one; `of`, the SHA-256 of each text that was stopped, withou
 | `unknown` | Every model, until the sender says what the end was |
 | `over` | None. A whole answer of that provider followed, or the sender called it no stop |
 
+In the child that was stopped the same counts for each request that an extension asks for: behind a `filter` it can take the child on
+to a model of another provider, and behind a `harm` or an `unknown` end this package cuts the run, and no request goes out.
+
 The model's own decline leaves neither field. An entry of an earlier version has no `stops`. The child's session file then
 tells them, or the words in `stop` where that file is gone.
 An entry `subagents-answer` holds what a sender said of ends of the kind `unknown`: `said`, the `kind` that it gave them, and

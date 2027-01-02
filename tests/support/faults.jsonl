@@ -1,0 +1,43 @@
+{"name":"a throttle","tries":4,"end":{"errorMessage":"Throttling error: Too many tokens, please wait before trying again."}}
+{"name":"a throttle without a text","tries":4,"end":{"errorMessage":"Throttling error: UnknownError"}}
+{"name":"a throttle and its code","tries":4,"end":{"errorMessage":"Throttling error: Too many requests, please wait before trying again.","diagnostics":[{"type":"bedrock_response_failure","timestamp":1,"details":{"status":429,"errorCode":"ThrottlingException","requestId":"5091ca23-b3c2-4bf4-9add-4cab92c34851"}}]}}
+{"name":"a throttle that speaks of a policy of its own","tries":4,"end":{"errorMessage":"Throttling error: Too Many Requests: rate limit policy exceeded"}}
+{"name":"429 without a body","tries":4,"end":{"errorMessage":"429 status code (no body)"}}
+{"name":"429 without a body in a model-stream error","tries":4,"end":{"errorMessage":"Model stream error: 429 status code (no body)"}}
+{"name":"429 without a body in a validation error","tries":4,"end":{"errorMessage":"Validation error: 429 status code (no body)"}}
+{"name":"429 alone behind the name of a model-stream error","tries":4,"end":{"errorMessage":"ModelStreamErrorException: 429"}}
+{"name":"a throttle whose code only its gateway knows","tries":4,"end":{"errorMessage":"429 Too Many Requests: Cooling down. (tenant_cooldown)","diagnostics":[{"type":"pi_messages_response_failure","timestamp":1,"error":{"name":"PiMessagesResponseError","message":"429 Too Many Requests: Cooling down. (tenant_cooldown)","code":"tenant_cooldown"},"details":{"version":1,"status":429,"error":{"code":"tenant_cooldown","message":"Cooling down."}}}]}}
+{"name":"an overload","tries":4,"end":{"errorMessage":"529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}}
+{"name":"503 without a body","tries":4,"end":{"errorMessage":"503 status code (no body)"}}
+{"name":"503 without a body in a model-stream error","tries":4,"end":{"errorMessage":"Model stream error: 503 status code (no body)"}}
+{"name":"500 without a body in a model error","tries":4,"end":{"errorMessage":"ModelErrorException: 500 status code (no body)"}}
+{"name":"529 without a body in a model-stream error","tries":1,"end":{"errorMessage":"Model stream error: 529 status code (no body)"}}
+{"name":"an outage","tries":4,"end":{"errorMessage":"Service unavailable: Bedrock is unable to process your request.","diagnostics":[{"type":"bedrock_response_failure","timestamp":1,"details":{"status":503,"errorCode":"ServiceUnavailableException"}}]}}
+{"name":"an internal error","tries":4,"end":{"errorMessage":"Internal server error: The system encountered an unexpected error during processing. Try your request again."}}
+{"name":"a model that took too long","tries":4,"end":{"errorMessage":"ModelTimeoutException: The request took too long to process.","diagnostics":[{"type":"bedrock_response_failure","timestamp":1,"details":{"status":408,"errorCode":"ModelTimeoutException"}}]}}
+{"name":"a name that does not resolve now","tries":4,"end":{"errorMessage":"getaddrinfo EAI_AGAIN provider.example"}}
+{"name":"a name that does not resolve now, behind the words of the client","tries":4,"end":{"errorMessage":"Connection error.: getaddrinfo EAI_AGAIN provider.example (EAI_AGAIN)"}}
+{"name":"a lost connection","tries":4,"end":{"errorMessage":"read ECONNRESET"}}
+{"name":"a lost connection in a model-stream error","tries":1,"end":{"errorMessage":"ModelStreamErrorException: the connection was reset"}}
+{"name":"a refused connection","tries":4,"end":{"errorMessage":"Connection error.: connect ECONNREFUSED 192.0.2.1:443"}}
+{"name":"a socket that the other side closed","tries":4,"end":{"errorMessage":"fetch failed: other side closed (UND_ERR_SOCKET)"}}
+{"name":"a stream that broke off","tries":4,"end":{"errorMessage":"Anthropic stream ended before message_stop"}}
+{"name":"a stream that broke off behind its reason","tries":4,"end":{"errorMessage":"terminated","rawStopReason":"tool_use"}}
+{"name":"a stream that broke off while the answer was in progress","tries":4,"end":{"errorMessage":"OpenAI Responses stream ended before a terminal response event","rawStopReason":"in_progress"}}
+{"name":"a websocket that was lost","tries":4,"end":{"errorMessage":"WebSocket closed 1006","diagnostics":[{"type":"provider_transport_failure","timestamp":1,"error":{"name":"WebSocketCloseError","message":"WebSocket closed 1006","code":1006},"details":{"configuredTransport":"auto","eventsEmitted":true,"phase":"after_message_stream_start","requestBytes":4096}}]}}
+{"name":"an empty answer of a gateway","tries":4,"end":{"errorMessage":"OpenRouter returned an empty response (native_finish_reason: MALFORMED_RESPONSE)","rawStopReason":"stop.MALFORMED_RESPONSE"}}
+{"name":"an answer out of form","tries":1,"end":{"errorMessage":"Provider stopped with: malformed_function_call","rawStopReason":"malformed_function_call"}}
+{"name":"a fault of the network as the reason","tries":4,"end":{"errorMessage":"Provider finish_reason: network_error","rawStopReason":"network_error"}}
+{"name":"a throttle behind a note on the tools","tries":4,"end":{"errorMessage":"Throttling error: Too many requests, please wait before trying again.","diagnostics":[{"type":"bedrock_strict_tools_fallback","timestamp":1,"error":{"message":"The model returned the following errors: tools.0.custom: the grammar is too large"},"details":{"reason":"grammar_too_large"}}]}}
+{"name":"a used quota","tries":1,"end":{"errorMessage":"429 insufficient_quota: You exceeded your current quota, please check your plan and billing details."}}
+{"name":"an access denial that speaks of the user policy","tries":1,"end":{"errorMessage":"AccessDeniedException: User: x is not authorized to perform: bedrock:InvokeModel because the user policy does not allow it"}}
+{"name":"an access denial by a user policy, and its code","tries":1,"end":{"errorMessage":"AccessDeniedException: an explicit deny in a user policy","diagnostics":[{"type":"bedrock_response_failure","timestamp":1,"details":{"status":403,"errorCode":"AccessDeniedException"}}]}}
+{"name":"a request that does not parse","tries":1,"end":{"errorMessage":"Validation error: The model returned the following errors: messages: at least one message is required","diagnostics":[{"type":"bedrock_response_failure","timestamp":1,"details":{"status":400,"errorCode":"ValidationException"}}]}}
+{"name":"a limit in the request","tries":1,"end":{"errorMessage":"Validation error: The model returned the following errors: Invalid 'max_output_tokens': integer below minimum value. Expected a value >= 16, but got 1 instead."}}
+{"name":"a model that is not there","tries":1,"end":{"errorMessage":"404 {\"error\":{\"code\":\"model_not_found\",\"message\":\"The model does not exist\"}}"}}
+{"name":"a login that ran out","tries":1,"end":{"errorMessage":"ExpiredTokenException: The security token included in the request is expired","diagnostics":[{"type":"bedrock_response_failure","timestamp":1,"details":{"status":403,"errorCode":"ExpiredTokenException"}}]}}
+{"name":"words that speak of no cause","tries":1,"end":{"errorMessage":"An unknown error occurred"}}
+{"name":"no words","tries":1,"end":{}}
+{"name":"400 without a body","tries":1,"asks":true,"end":{"errorMessage":"400 status code (no body)"}}
+{"name":"400 without a body in a validation error","tries":1,"asks":true,"end":{"errorMessage":"Validation error: 400 status code (no body)"}}
+{"name":"400 without a body in a model-stream error","tries":1,"asks":true,"end":{"errorMessage":"Model stream error: 400 status code (no body)"}}
