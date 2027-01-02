@@ -66,8 +66,8 @@ export function makerOf(model: Pick<AnyModel, "id">): string {
   return MAKERS.find(([pattern]) => pattern.test(id))?.[1] ?? familyOf({ id });
 }
 
-/** The names by which a check stays outside of a model: its family, and its maker with a sign ahead, since a maker can have the name of another model's family. */
-export const namesOf = (model: Pick<AnyModel, "id">): string[] => [familyOf(model), `maker:${makerOf(model)}`];
+/** The names by which a check stays outside of a model: its family, and its maker behind a word and a space. No id has a space, so neither can pass for the other. */
+export const namesOf = (model: Pick<AnyModel, "id">): string[] => [familyOf(model), `maker ${makerOf(model)}`];
 
 export const isOf = (model: Pick<AnyModel, "id">, names: ReadonlySet<string>): boolean => namesOf(model).some((name) => names.has(name));
 

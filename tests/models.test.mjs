@@ -27,7 +27,7 @@ test("a model has one maker under each host that serves it", () => {
   for (const { id } of all) assert.equal(makerOf({ id }), familyOf({ id }));
   // A maker that tuned another one's model has two names, and each counts for what it is.
   const tuned = { provider: "a", id: "nvidia/Mistral-NeMo-Minitron-8B-Instruct" };
-  assert.deepEqual(namesOf(tuned), ["mistral", "maker:nvidia"]);
+  assert.deepEqual(namesOf(tuned), ["mistral", "maker nvidia"]);
   assert.equal(firstModel([tuned, { provider: "a", id: "ministral-8b-latest" }], ["Mistral-NeMo", "ministral-8b"], "a", new Set(namesOf(tuned)))?.model.id, "ministral-8b-latest");
 });
 

@@ -62,7 +62,7 @@ export interface Saved {
   part?: [from: number, to?: number];
   /** The id of the child that works on the same brief on another model family. */
   twin?: string;
-  /** The families that this child was started to stay outside of, and their makers behind `maker:`: the author's, or that of its twin. */
+  /** The families that this child was started to stay outside of, and their makers behind `maker `: the author's, or that of its twin. */
   apart?: string[];
   /** How many whole answers each model gave, over all passes. */
   by?: Record<string, number>;
@@ -863,7 +863,7 @@ export class Manager {
       }
       const home = ctx.model as AnyModel | undefined;
       if (!model && (must || (home && stoppers.has(makerFor(home, stands))))) {
-        const none = `No model outside the family ${[...new Set([...outside].map((name) => name.replace(/^maker:/, "")))].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`;
+        const none = `No model outside the family ${[...new Set([...outside].map((name) => name.replace(/^maker /, "")))].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`;
         const one = stands.find(({ kind }) => kind === "filter");
         throw one ? new StoppedBrief(one, stands, `${none} Report the stop.`) : new Error(none);
       }
