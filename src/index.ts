@@ -1,27 +1,30 @@
-import { StringEnum } from "@earendil-works/pi-ai";
+import { StringEnum, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { installLadder } from "./ladder.ts";
 import { type Child, Manager, refTo } from "./manager.ts";
 import { Strip, describe, drawn, registerView } from "./view.ts";
-import { EFFORTS, type Effort } from "./models.ts";
-import { type Became, type Details, REPORT_KEY, type Report, depth } from "./protocol.ts";
+import { EFFORTS, type Effort, familyOf, isRouter } from "./models.ts";
+import { type Became, type Details, REPORT_KEY, type Report, STOPS_ENV, depth } from "./protocol.ts";
 import { keepReceipts } from "./receipts.ts";
+import { type Ended, type Stop, endOfSummary, holding, isWhole, makerFor, parted, stopIn, stopsAfter } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { isNested } from "./pass.ts";
 import { Waits } from "./waits.ts";
 import { guardWrites } from "./writes.ts";
 
 /** Raised when a parked `Manager` of an older version cannot serve this one. */
-const PARKED_VERSION = 5;
+const PARKED_VERSION = 6;
 /** Longer than any reload takes, also on a busy host. */
 const PARKED_MS = 10 * 60_000;
 const PARKED = Symbol.for("subagents.parked");
 const LOADED = Symbol.for("subagents.loaded");
+const HELD = Symbol.for("subagents.held");
 
 interface Slots {
   [PARKED]?: { version: number; manager: Manager; session?: string } | undefined;
   [LOADED]?: boolean;
+  [HELD]?: { stops: Stop[]; unanswered: boolean };
 }
 const slots = globalThis as Slots;
 
@@ -40,8 +43,8 @@ const REFUSED = {
 };
 
 /** pi hands arguments outside the schema on to the tool. A false or empty one asks for nothing. */
-function refuse(params: object): void {
-  const asked = Object.entries(REFUSED).filter(([name]) => (params as Record<string, unknown>)[name]);
+function refuse(params: Record<string, unknown>): void {
+  const asked = Object.entries(REFUSED).filter(([name]) => params[name]);
   if (asked.length) throw new Error(`No subagent was started. ${asked.map(([, way]) => way).join(" ")}`);
 }
 
@@ -220,9 +223,11 @@ export default function subagents(pi: ExtensionAPI): void {
   let shown: string | undefined;
   let widget: Strip | undefined;
   let waits: Waits;
+  /** True for a child behind a stop. Its model gets nothing more, so neither a wait nor a child of its own holds its result back. */
+  let over = false;
 
   // Behind an abort a notice waits for the next message, and in a child that comes with its next pass. So it holds this one open no longer.
-  const pending = (): number => manager.activeCount + waits.size + (manager.inbox.session === "held" ? 0 : manager.inbox.size);
+  const pending = (): number => (over ? 0 : manager.activeCount + waits.size + (manager.inbox.session === "held" ? 0 : manager.inbox.size));
   const show = (): void => {
     if (level > 0) {
       // A child that still waits must say so before it settles. A lower count waits for the end of a turn, when the run it caused is on the parent's record. Behind an abort no run follows.
@@ -256,12 +261,66 @@ export default function subagents(pi: ExtensionAPI): void {
       show();
     }
   };
+  pi.on("tool_execution_start", ({ toolCallId, toolName, args }) => {
+    const { says } = parted(String((toolName === "Agent" ? args?.prompt : toolName === "steer_subagent" && args?.message) || ""));
+    if (says !== undefined) manager.lines.set(toolCallId, says);
+  });
+  pi.on("tool_execution_end", ({ toolCallId }) => void manager.lines.delete(toolCallId));
+  let stops: Stop[] = [];
+  /** True while no whole answer has followed the last stop. */
+  let unanswered = false;
+  /**
+   * The stop that keeps the record of this session from its model as it is now. In a child a harm and an end that nobody can name keep it from every model, and a
+   * filter's stop from those of its own provider. A print run of the user's own asks for the provider of its model alone.
+   */
+  const held = ({ mode, model }: ExtensionContext): Stop | undefined => {
+    if (!model || (level === 0 && mode !== "print" && mode !== "json")) return undefined;
+    const maker = level > 0 ? makerFor(model, stops) : familyOf(model);
+    return holding(level > 0 ? stops : stops.filter(({ by }) => by === maker), maker);
+  };
+  const stopped = (ctx: ExtensionContext): boolean => (level > 0 && unanswered) || held(ctx) !== undefined;
+  const heard = (message: Ended): boolean => {
+    const stop = stopIn(message);
+    stops = stopsAfter(stops, message, [], stop);
+    unanswered = stop !== undefined || (unanswered && !isWhole(message));
+    return stop !== undefined;
+  };
+  pi.on("message_end", ({ message }) => void (message.role === "assistant" && heard(message as Ended)));
+  pi.on("agent_end", ({ messages }, ctx) => {
+    const [last, stop] = [messages.at(-1), held(ctx)];
+    // Behind a filter's stop another extension may still change the model ahead of its next request.
+    if (stop && last?.role === "assistant" && (isRetryableAssistantError(last) || (level > 0 && stop.kind !== "filter"))) ctx.abort();
+  });
+  if (level > 0) {
+    const cancels = (_event: unknown, ctx: ExtensionContext) => (held(ctx) ? { cancel: true } : undefined);
+    // A router can ask its own models between `turn_start` and `context`.
+    pi.on("turn_start", (_event, ctx) => void (ctx.model && isRouter(ctx.model) && held(ctx) && ctx.abort()));
+    // `context` fires just before each request, after any model change.
+    pi.on("context", (_event, ctx) => void (held(ctx) && ctx.abort()));
+    // Another extension can change the model before `session_compact_failed` fires.
+    let asked: ExtensionContext["model"];
+    pi.on("session_before_compact", (event, ctx) => ((asked = ctx.model), cancels(event, ctx)));
+    pi.on("session_before_tree", ({ preparation }, ctx) => (preparation.userWantsSummary ? cancels(preparation, ctx) : undefined));
+    pi.on("cache_warming_decision", (_event, ctx) => (held(ctx) ? { action: "stop" as const } : undefined));
+    pi.on("session_compact_failed", ({ errorMessage = "" }) => {
+      const said = /^[\w -]+ failed: (?:Turn prefix s|S)ummarization failed: ([^]+)$/.exec(errorMessage)?.[1];
+      if (said === undefined || !asked) return;
+      const end = endOfSummary(said, asked);
+      if (heard(end)) tell({ type: "summary", end });
+    });
+    pi.on("session_shutdown", () => void (slots[HELD] = { stops, unanswered }));
+  }
   if (level < manager.config.maxDepth) registerAgentTools(pi, manager, attend);
   registerWait(pi, waits);
   if (level === 0) registerView(pi, manager, waits, manager.config.key);
 
   pi.on("session_start", (event, ctx) => {
     ui = ctx.ui;
+    if (level > 0) {
+      const [, id, known = "[]"] = /^(\S+) (.+)$/.exec(process.env[STOPS_ENV] ?? "") ?? [];
+      // A reload preserves `stops` and `unanswered`. A new process inherits the parent's stops only when the session IDs match.
+      ({ stops, unanswered } = slots[HELD] ?? { stops: id === ctx.sessionManager.getSessionId() ? (JSON.parse(known) as Stop[]) : [], unanswered: false });
+    }
     if (level === 0 && ctx.mode === "tui") {
       widget = new Strip(ctx.ui, () => ({
         children: manager.list(),
@@ -313,7 +372,9 @@ export default function subagents(pi: ExtensionAPI): void {
 
   const { inbox } = manager;
   pi.on("input", (event) => {
-    if (event.source !== "extension") inbox.userSpoke();
+    if (event.source === "extension") return;
+    if (level === 0) stops = [];
+    inbox.userSpoke();
   });
   pi.on("before_agent_start", (event) => {
     if (event.messageType !== "user") return undefined;
@@ -322,6 +383,7 @@ export default function subagents(pi: ExtensionAPI): void {
     return message && { message };
   });
   pi.on("agent_start", () => {
+    over = false;
     inbox.started();
     show();
   });
@@ -333,6 +395,7 @@ export default function subagents(pi: ExtensionAPI): void {
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }] };
   });
   pi.on("agent_before_settle", async (event, ctx) => {
+    if (stopped(ctx)) return undefined;
     // A print run ends its process when it settles, so it stays until its children and waits are through, unless a next request is there that can run: a
     // queued one, or one that an earlier handler asks for.
     const goesOn = (): boolean => ctx.hasPendingMessages() || (event.continue && event.context.canContinue);
@@ -340,8 +403,9 @@ export default function subagents(pi: ExtensionAPI): void {
     const message = inbox.take();
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }], continue: true };
   });
-  pi.on("agent_settled", (event) => {
-    inbox.settled(event.aborted);
+  pi.on("agent_settled", (event, ctx) => {
+    over = level > 0 && stopped(ctx);
+    inbox.settled(event.aborted || stopped(ctx));
     report();
     show();
   });

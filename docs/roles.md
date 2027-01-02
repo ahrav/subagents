@@ -86,6 +86,8 @@ A message to a child fails in these cases:
 - Your session may not send to the child's model as things stand: your list no longer has it, or you have no list and it
   is at another provider that nobody named.
 - The child ended ahead of its first answer, so it has no session to go on in.
+- A provider's stop holds the child's record back from its model. [Behavior](behavior.md#stops-faults-and-rate-limits)
+  says what to do then.
 
 A child at work can have gone on to another model, as a guard does behind a stop. The message goes there too where your
 list has that model. It also does where that model is at the provider of the child's own one, and your session may still

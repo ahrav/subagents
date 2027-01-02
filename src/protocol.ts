@@ -1,6 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Change, Check } from "./receipts.ts";
+import type { Ended as AnswerEnd } from "./stops.ts";
 
 /** Set in each child process to its depth below the main session, counted from 1. */
 export const DEPTH_ENV = "PI_SUBAGENTS_DEPTH";
@@ -10,6 +11,8 @@ export const PARENT_ENV = "PI_SUBAGENT_PARENT_SESSION";
 export const PARENT_FILE_ENV = "PI_SUBAGENTS_PARENT_FILE";
 /** The id of a child whose parent has no list of models. The settings, which the child reads anew, can have one that the user emptied in the parent. */
 export const NEAR_ENV = "PI_SUBAGENTS_NEAR";
+/** `STOPS_ENV` contains the child ID, a space, then the JSON encoding of the parent's stop records for that child. */
+export const STOPS_ENV = "PI_SUBAGENTS_STOPS";
 
 /**
  * Other extensions meet this one on `pi.events`.
@@ -109,9 +112,10 @@ export type Report =
   /** A check that the child or a grandchild ran. */
   | { type: "check"; check: Check }
   /** What can have changed files since, so that an earlier check is out of date. */
-  | { type: "change"; change: Change };
+  | { type: "change"; change: Change }
+  | { type: "summary"; end: AnswerEnd };
 
-const REPORTS = ["pending", "usage", "check", "change"];
+const REPORTS = ["pending", "usage", "check", "change", "summary"];
 
 export function parseReport(text: unknown): Report | undefined {
   if (typeof text !== "string") return undefined;
@@ -119,6 +123,7 @@ export function parseReport(text: unknown): Report | undefined {
     const value = JSON.parse(text) as Report;
     if (value.type === "check" && typeof value.check?.command !== "string") return undefined;
     if (value.type === "change" && typeof value.change?.what !== "string") return undefined;
+    if (value.type === "summary" && typeof value.end?.errorMessage !== "string") return undefined;
     return REPORTS.includes(value.type) ? value : undefined;
   } catch {
     return undefined;
