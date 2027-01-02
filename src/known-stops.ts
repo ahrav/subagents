@@ -18,12 +18,12 @@ export const DECLINES: readonly string[] = [
   "Provider stopped with: refusal", "Provider finish_reason: refusal", "it ended with the stop reason refusal",
 ];
 
-/** Z.ai documents `1301`, and MiniMax documents `1026` and `1027`. Each code indicates a content decision. */
-export const JUDGED: readonly string[] = ["1301", "1026", "1027"];
+/** Z.ai documents `1301`, and MiniMax documents `1026`, `1027`, `1040` and `1046`. Each code indicates a content decision. */
+export const JUDGED: readonly string[] = ["1301", "1026", "1027", "1040", "1046"];
 
 /** `MARKERS` matches content-decision codes such as `moderation_blocked`. */
 export const MARKERS: readonly string[] = [
-  "guardrail", "moderat", "safety", "cyber", "sensitive", "risk[\\W_]?detect", "inspection[\\W_]?failed", "polic(?:y|ies)[\\W_]?violat",
+  "guardrail", "moderat", "safety", "cyber", "sensitive", "infring", "risk[\\W_]?detect", "inspection[\\W_]?failed", "polic(?:y|ies)[\\W_]?violat",
   "(?:content|prompt|input|output|request|response|generation|rule|role)[\\W_]?(?:filter|flag|polic|refus|block)",
 ];
 

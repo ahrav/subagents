@@ -156,6 +156,15 @@ test("an exception says by its type what failed, and a provider's body is read b
   for (const [kind, ends] of Object.entries(kinds)) for (const [text, more] of ends) assert.equal(String(endOf({ ...error(text), ...more })?.kind), kind, text);
 });
 
+test("each code on the public lists of the makers asks where it reports a decision on content, and is an ordinary fault otherwise", () => {
+  const makers = fs.readFileSync(new URL("support/codes.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const asks = (code) => endOf(error(`400: ${JSON.stringify({ error: { message: "no", code } })}`)) !== undefined;
+  for (const { maker, decides, other } of makers) {
+    assert.deepEqual(decides.filter((code) => !asks(code)), [], `decisions of ${maker} that go out again`);
+    assert.deepEqual(other.filter(asks), [], `faults of ${maker} that ask`);
+  }
+});
+
 test("an answer ends the stop of its own provider alone, and of two stops by one provider the stricter stands", () => {
   const [claude, gpt] = ["claude-one", "global.openai.gpt-6.2-sol"];
   const after = (...messages) => messages.reduce((stops, [model, message], i) => stopsAfter(stops, { model, ...message }, [`text ${i}`]), []).map(({ by, kind, of }) => [by, kind, of.join()]);

@@ -238,20 +238,22 @@ The design follows a review of how subagent tools were used across a large set o
 
 ## Sources of the codes
 
-The numbers and words by which a code reports a decision on content are from public lists:
+The numbers and words by which a code reports a decision on content are from public lists, read whole on 2 January 2027:
 
-| Maker | Codes |
-|---|---|
-| OpenAI | `moderation_blocked`, `misalignment_policy_violation`, `image_content_policy_violation`, in the types of its [client](https://github.com/openai/openai-node) |
-| [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-filter) | `content_filter` |
-| [Z.ai](https://docs.z.ai/api-reference/api-code) | `1301` |
-| [MiniMax](https://platform.minimax.io/docs/api-reference/errorcode) | `1026`, `1027` |
-| [Alibaba Model Studio](https://www.alibabacloud.com/help/en/model-studio/error-code) | `data_inspection_failed`, `FaqRuleBlocked`, `CustomRoleBlocked` |
-| [BytePlus ModelArk](https://docs.byteplus.com/en/docs/ModelArk/1299023) | `SensitiveContentDetected`, `InputTextSensitiveContentDetected` and its kin |
-| [Volcengine Ark](https://www.volcengine.com/docs/82379/1299023) | `InputTextRiskDetection`, `InputContentBlocked` |
+| Maker | Lists | Codes | Those that report a decision |
+|---|---|---|---|
+| OpenAI | [Guide](https://developers.openai.com/api/docs/guides/error-codes), [client](https://github.com/openai/openai-node), [images](https://developers.openai.com/api/docs/guides/image-generation) | 39 | `invalid_prompt`, `bio_policy`, `misalignment_policy_violation`, `image_content_policy_violation`, `moderation_blocked` |
+| Azure OpenAI | [English](https://learn.microsoft.com/en-us/azure/foundry-classic/foundry-models/concepts/content-filter), [Chinese](https://learn.microsoft.com/zh-cn/azure/foundry-classic/foundry-models/concepts/content-filter) | 1 | `content_filter` |
+| Z.ai | [English](https://docs.z.ai/api-reference/api-code), [Chinese](https://docs.bigmodel.cn/cn/api/api-code) | 34 | `1301` |
+| MiniMax | [English](https://platform.minimax.io/docs/api-reference/errorcode), [Chinese](https://platform.minimaxi.com/docs/api-reference/errorcode) | 49 | `1026`, `1027`, `1040`, `1046` |
+| Alibaba Model Studio | [English](https://www.alibabacloud.com/help/en/model-studio/error-code), [Chinese](https://help.aliyun.com/zh/model-studio/error-code) | 217 | `DataInspectionFailed`, `data_inspection_failed`, `IPInfringementSuspect`, `FaqRuleBlocked`, `CustomRoleBlocked` |
+| BytePlus ModelArk | [English](https://docs.byteplus.com/en/docs/modelark/error-codes) | 111 | The 21 with `SensitiveContentDetected` |
+| Volcengine Ark | [Chinese](https://docs.volcengine.com/docs/ark/error-codes) | 211 | The 23 with `SensitiveContentDetected`, the 4 with `RiskDetection`, `InputContentBlocked`, `content_filter` |
 
-`content` and `block` alone report none: `unsupported_content_type` speaks of a form, and [Groq](https://console.groq.com/docs/spend-limits)
-gives `blocked_api_access` at a spend limit.
+`tests/support/codes.jsonl` has each code of these lists, and a test reads every one. To add a list, add its line there. Azure also
+writes `content_filter_error` into an answer of status 200, where its filter failed. No failed request carries that, so it is not
+counted. `content` and `block` alone report no decision: `unsupported_content` speaks of a form, and
+[Groq](https://console.groq.com/docs/spend-limits) gives `blocked_api_access` at a spend limit.
 
 ## Known limits
 
