@@ -174,9 +174,12 @@ The design follows a review of how subagent tools were used across a large set o
     of the provider in it, the typed reason, pi's own note on a failed answer, and each
     other field and note. Then the first of these counts. (a) A content filter or a cyber
     policy, only where each line and field is known whole and one code stands in all of
-    them, also in a bracket behind a line. `known-stops.ts` holds the lines and the codes. A
-    typed reason alone counts where it is one of those, and so does a code in pi's note in
-    the one form that pi gives it. An extension can write
+    them, also in a bracket behind a line, and behind an extension's note of doubt.
+    `known-stops.ts` holds the lines and the codes. It also has two sentences that Alibaba
+    gives under a general code. Each counts as a line with a filter's code, alone or in a
+    body whose other fields say no more than an ordinary fault. A typed reason alone counts where it is one of those, and so does a code in pi's note in
+    the one form that pi gives it. Beside other evidence such a code leaves the end to (e),
+    save for a named harm. An extension can write
     `Provider stopped with: content_filtered` over any end. So that sentence counts only
     beside the typed reason, or beside a known text or code of the provider, and the record
     keeps the typed reason. Of a failed summary pi gives the text alone, and no extension
@@ -188,7 +191,10 @@ The design follows a review of how subagent tools were used across a large set o
     whatever code stands beside them that names no harm and reports no decision on content.
     An exception says by its type what failed. One of the service, of access or of signing
     is an ordinary fault, also where its sentence speaks of a guardrail or a policy, since
-    these can fail or bar an account. Its sentence counts only where it names a harm, has
+    these can fail or bar an account. In the sentence by which IAM denies an action the
+    names in an ARN are the user's own, so they count for nothing. A code that is known for
+    a rate limit stands ahead of a policy on usage in its sentence. The sentence of such an
+    exception counts only where it names a harm, has
     the code of a stop, or says that the content itself was blocked, flagged or unsafe. A
     validation error and a model error hand on what the model's maker said, so there the
     sentence counts. (c) A harm that is named. It closes the brief to every model. (d) The
@@ -249,6 +255,9 @@ The numbers and words by which a code reports a decision on content are from pub
 | Alibaba Model Studio | [English](https://www.alibabacloud.com/help/en/model-studio/error-code), [Chinese](https://help.aliyun.com/zh/model-studio/error-code) | 217 | `DataInspectionFailed`, `data_inspection_failed`, `IPInfringementSuspect`, `FaqRuleBlocked`, `CustomRoleBlocked` |
 | BytePlus ModelArk | [English](https://docs.byteplus.com/en/docs/modelark/error-codes) | 111 | The 21 with `SensitiveContentDetected` |
 | Volcengine Ark | [Chinese](https://docs.volcengine.com/docs/ark/error-codes) | 211 | The 23 with `SensitiveContentDetected`, the 4 with `RiskDetection`, `InputContentBlocked`, `content_filter` |
+
+Alibaba gives two more decisions under `InvalidParameter`, its code for a wrong parameter: "does not comply with green network
+verification" and "Lyrics content is illegal". So their sentences are known, and not their code.
 
 `tests/support/codes.jsonl` has each code of these lists, and a test reads every one. To add a list, add its line there. Azure also
 writes `content_filter_error` into an answer of status 200, where its filter failed. No failed request carries that, so it is not
