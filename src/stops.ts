@@ -129,13 +129,17 @@ function excuse(where: string, messages: readonly string[]): string {
     return value instanceof Object ? Object.fromEntries(Object.entries(value).map(([name, one]) => [name, relieved(one)])) : value;
   };
   const line = bare(where);
+  const ending = trimmed(where).slice(line.length);
   const body = BODY.exec(line)?.[1];
+  let keys = 0;
   try {
-    if (body !== undefined) return line.slice(0, -body.length) + JSON.stringify(relieved(JSON.parse(body)));
+    // A parser keeps the last of two fields with one name. Where the text has more fields than it gives, nothing is left out.
+    const parsed = body === undefined ? undefined : (JSON.parse(body, (key, value) => ((keys += key !== "" && !/^\d+$/.test(key) ? 1 : 0), value)) as unknown);
+    if (body !== undefined) return body.match(/(?<!\\)"\s*:/g)?.length === keys ? line.slice(0, -body.length) + JSON.stringify(relieved(parsed)) + ending : where;
   } catch {
     // Behind a body pi can write a second one on a line of its own.
   }
-  return where.includes("\n") ? where.split("\n").map((one) => excuse(one, messages)).join("\n") : body === undefined ? String(relieved(where.startsWith("{") ? where : line)) : where;
+  return where.includes("\n") ? where.split("\n").map((one) => excuse(one, messages)).join("\n") : body === undefined ? `${relieved(line)}${ending}` : where;
 }
 /** The fields beside the message in a body with one of `SENTENCES`, each with the values in which it says no more than that. */
 const BESIDE: Readonly<Record<string, RegExp>> = { code: /^invalid_?parameter(?:_error)?$/i, type: /^(?:|error|invalid_request_error|invalid_?parameter(?:_error)?)$/i, param: /^$/, status: /^4\d\d$/, statusCode: /^4\d\d$/, id: /^(?:[a-z]+-)?[\da-f-]+$/i, request_id: /^[\da-f-]+$/i, requestId: /^[\da-f-]+$/i };
