@@ -117,6 +117,26 @@ function objectsIn(text: string): Record<string, unknown>[] {
     return [];
   }
 }
+/**
+ * `where` without the words of `USAGE` in each of `messages`, those beside a code of a rate limit. Only a whole value of a field and a whole line count as such a message, also with
+ * the status that pi writes ahead of it. So nothing else that has the same words loses them.
+ */
+function excuse(where: string, messages: readonly string[]): string {
+  if (!messages.length) return where;
+  const relieved = (value: unknown): unknown => {
+    if (typeof value === "string") return messages.includes(value.replace(/^\d{3}(?: [a-z ]+)?: /i, "")) ? value.replace(USAGE, " ") : value.startsWith("{") ? excuse(value, messages) : value;
+    if (Array.isArray(value)) return value.map(relieved);
+    return value instanceof Object ? Object.fromEntries(Object.entries(value).map(([name, one]) => [name, relieved(one)])) : value;
+  };
+  const line = bare(where);
+  const body = BODY.exec(line)?.[1];
+  try {
+    if (body !== undefined) return line.slice(0, -body.length) + JSON.stringify(relieved(JSON.parse(body)));
+  } catch {
+    // Behind a body pi can write a second one on a line of its own.
+  }
+  return where.includes("\n") ? where.split("\n").map((one) => excuse(one, messages)).join("\n") : body === undefined ? String(relieved(where.startsWith("{") ? where : line)) : where;
+}
 /** The fields beside the message in a body with one of `SENTENCES`, each with the values in which it says no more than that. */
 const BESIDE: Readonly<Record<string, RegExp>> = { code: /^invalid_?parameter(?:_error)?$/i, type: /^(?:|error|invalid_request_error|invalid_?parameter(?:_error)?)$/i, param: /^$/, status: /^4\d\d$/, statusCode: /^4\d\d$/, id: /^(?:[a-z]+-)?[\da-f-]+$/i, request_id: /^[\da-f-]+$/i, requestId: /^[\da-f-]+$/i };
 /** Whether a line is one of `SENTENCES`, alone or as the message beside a general code in a body that is known whole. */
@@ -153,14 +173,8 @@ function evidenceIn({ rawStopReason, errorMessage, diagnostics = [], ...rest }: 
   const types = noted.length ? noted : [typeIn(text, rest.api)];
   // An extension's sentence can be left out above. A code in a bracket behind it still counts.
   const marks = lines.filter((line) => !read.includes(line)).flatMap((line) => [...line.matchAll(BRACKETS)].map(([, code = ""]) => code));
-  // The message beside a code of a rate limit, as a whole value of a field or as a whole line. So nothing else that has its words loses them.
-  const limited = [text, ...lines, ...others, ...notes].flatMap(objectsIn).filter(({ code, message }) => LIMITS.includes(String(code)) && typeof message === "string").map(({ message }) => String(message));
-  const quoted = limited.map((message) => JSON.stringify(message)).flatMap((one) => [one, JSON.stringify(one).slice(1, -1)]);
-  const excused = (where: string): string => {
-    if (NAMES_HARM.test(where)) return where;
-    const fields = quoted.reduce((rest, one) => rest.replaceAll(one, () => one.replace(USAGE, " ")), where);
-    return fields.split("\n").map((line) => (limited.includes(bare(line)) ? line.replace(USAGE, " ") : line)).join("\n");
-  };
+  const limited = [text, ...lines, ...others, ...notes].flatMap(objectsIn).filter(({ code, message }) => LIMITS.includes(String(code)) && typeof message === "string" && !NAMES_HARM.test(message)).map(({ message }) => String(message));
+  const excused = (where: string): string => excuse(where, limited);
   const clean = (field: string): string => unnamed(field).replace(CLEARED, "").replace(/(?<=finish|stop|block)Reason/g, "_reason");
   return {
     raw,
@@ -169,7 +183,7 @@ function evidenceIn({ rawStopReason, errorMessage, diagnostics = [], ...rest }: 
     lines: read,
     own,
     codes: [...failures.flatMap(([, code]) => code ?? []), ...marks],
-    fields: [...others, ...notes.filter((note) => !NOTE.test(note) && !FAILURE.test(note))].map(clean).map(excused),
+    fields: [...others, ...notes.filter((note) => !NOTE.test(note) && !FAILURE.test(note))].map(excused).map(clean),
     body: clean(body),
     operational: types.some((type) => OPERATES.test(type)),
     operates: types.every((type) => OPERATES.test(type)) && !/ \[(?:Stopped by|code )/.test(text),

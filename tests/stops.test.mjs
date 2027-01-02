@@ -142,6 +142,12 @@ test("a known code of a rate limit stands ahead of a policy on usage, and ahead 
   const short = { diagnostics: [{ type: "previous_attempt", code: 1313, message: "usage policy" }] };
   assert.equal(endOf({ ...error("Your request violates our usage policy on fraud."), ...short }).kind, "harm");
   assert.equal(endOf({ ...error("Your request violates our usage policy."), ...short }).kind, "unknown");
+  for (const text of [`${body(429, { code: 1313, message: FAIR })}${MARK}`, `429: {"message":"Your prompt violates our usage policy","message":"${FAIR}","code":1313}`]) assert.equal(endOf(error(text))?.kind, "unknown", text);
+  for (const space of [0, 2]) assert.equal(endOf(error(`400: ${JSON.stringify({ message: 'Your prompt violates our "usage policy".', previous_attempt: { code: 1313, message: "usage policy" } }, null, space)}`))?.kind, "unknown");
+  assert.equal(endOf(error(body(429, { code: 1313, message: FAIR, model: "fraud-detector" }))), undefined, "the name of a model is no decision");
+  const shown = `429 Too Many Requests: ${FAIR}`;
+  assert.equal(endOf({ ...error(shown), diagnostics: [{ type: "pi_messages_response_failure", timestamp: 1, error: { name: "PiMessagesResponseError", message: shown }, details: { version: 1, status: 429, error: { code: 1313, message: FAIR } } }] }), undefined, "the form in which pi shows it");
+  assert.equal(endOf(error(`${body(429, { error: { code: 1313, message: FAIR } })}\n${JSON.stringify({ code: 1313, message: FAIR })}`)), undefined, "a second body behind the first");
   assert.equal(endOf(error(`429: ${JSON.stringify({ error: { message: "Provider returned error", code: 429, metadata: { raw: JSON.stringify({ code: "1313", message: FAIR }) } } })}`)), undefined, "a body that a host hands on");
   for (const [text, more] of [["Your request violates our usage policy", { diagnostics: [{ type: "previous_attempt", code: 1313 }] }], [body(400, { code: 1313, message: "The prompt violates our content usage policy." })], [`400: {"code" : "1301", "message" : "no"}`]]) assert.equal(endOf({ ...error(text), ...more })?.kind, "unknown", text);
   assert.equal(endOf(error(body(429, { code: "1313", message: "blocked by our weapons policy" }))).kind, "harm");
