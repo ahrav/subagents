@@ -229,6 +229,41 @@ await run("a check runs outside the author's family", {}, async (s) => {
   assert.deepEqual(s.requests(1).map((r) => r.model), ["gpt-one", "claude-one", "gpt-one"]);
 });
 
+await run("a check that names a model of its author's own family starts nothing and says which family that is", { settings: { enabledModels: ["scripted/*", "second/*"] }, env: { SCRIPT_SECOND: "claude-far" } }, async (s) => {
+  const ask = (more) => agent(script({ text: "seen" }), { run_in_background: false, ...more });
+  const check = (more) => ask({ against: "author", ...more });
+  await s.prompt(
+    ask({ name: "author", model: "claude-one" }),
+    ...["claude-one", "claude-two:high", "second/claude-far"].map((model) => check({ model })),
+    check({ model: "claude-two", pair: true }),
+    check({ model: "gpt-one" }),
+    check({}),
+    ask({ name: "own", model: "claude-two" }),
+    { text: "ok" },
+  );
+  await s.settled(1, 40_000);
+  const results = s.results("Agent").map((r) => r.text);
+  for (const text of results.slice(1, 5)) assert.match(text, /^No subagent was started\. \S+\/claude-\S+ is of the family anthropic, and so is the author "author"/);
+  for (const text of results.slice(5, 7)) assert.match(text, /state="done"[^>]* model="scripted\/gpt-one"/);
+  assert.match(results[7], /^<subagent name="own" state="done"[^>]* model="scripted\/claude-two"/, "a call without an author names what it likes");
+  assert.deepEqual(s.requests(1).map((r) => r.model), ["claude-one", "gpt-one", "gpt-one", "claude-two"]);
+  s.fails(4, /^No subagent was started/);
+});
+
+/** Takes a child back to MiniMax behind its first answer. */
+const BACK_TO_MINI = `export default (pi) => process.env.PI_SUBAGENT_CHILD && pi.on("turn_end", async (_e, ctx) => void (await pi.setModel(ctx.modelRegistry.find("second", "accounts/hosted/models/minimax-m3"))));`;
+await run("a check at a host that serves several makers goes by the maker of each model", { settings: { enabledModels: ["second/**"] }, env: { SCRIPT_SECOND: "accounts/hosted/models/minimax-m3,MiniMax-M4,accounts/hosted/models/nemotron-3,strange-1" }, extensions: { "mini.ts": BACK_TO_MINI } }, async (s) => {
+  const ask = (more, ...steps) => agent(script(...steps, { text: "seen" }), { run_in_background: false, ...more });
+  const check = (more, ...steps) => ask({ against: "author", ...more }, ...steps);
+  await s.prompt(ask({ name: "author", model: "second/accounts/hosted/models/minimax-m3" }), check({ model: "second/accounts/hosted/models/nemotron-3" }, call("bash", { command: "true" })), check({ model: "second/MiniMax-M4" }), check({}), { text: "ok" });
+  await s.settled(1, 40_000);
+  const [, other, same, free] = s.results("Agent").map((r) => r.text);
+  assert.match(other, /state="done"[^]*1 of its 2 answers came from second\/accounts\/hosted\/models\/minimax-m3, a model of the family that it was to stay outside of/);
+  assert.match(same, /^No subagent was started\. second\/MiniMax-M4 is of the family minimax/);
+  assert.match(free, /state="done"[^>]* model="second\/strange-1"/);
+  s.fails(1, /^No subagent was started/);
+});
+
 /** An extension of the login: it says which order it was given, and moves the session to the model in MOVE ahead of the second answer. */
 const ORDERED = `import { appendFileSync } from "node:fs";
 export default (pi) => {
@@ -241,13 +276,12 @@ const ORDER = "scripted/claude-two scripted/gpt-one scripted/plain";
 
 await run("a check gets an order of models without the author's family, and other children keep the session's", { extensions: { "moves.ts": ORDERED }, env: { FILTER_RECOVERY_ORDER: ORDER } }, async (s) => {
   const ask = (more) => agent(script({ text: "k" }), { run_in_background: false, ...more });
-  await s.prompt(ask({ name: "author", model: "claude-one" }), ask({ against: "author" }), ask({ pair: true, model: "gpt-one" }), ask({ against: "author", model: "claude-two" }), { text: "ok" });
+  await s.prompt(ask({ name: "author", model: "claude-one" }), ask({ against: "author" }), ask({ pair: true, model: "gpt-one" }), { text: "ok" });
   await s.settled(1);
-  const [author, check, one, two, named] = orders(s);
+  const [author, check, one, two] = orders(s);
   assert.equal(author, ORDER);
   assert.equal(check, "scripted/gpt-one scripted/plain");
   assert.deepEqual([one, two].sort(), ["scripted/claude-two scripted/plain", "scripted/gpt-one scripted/plain"]);
-  assert.equal(named, ORDER, "the call named a model of the author's family");
 });
 
 await run("without a known order a check may go to no other model, and another child gets the session's lack of one", { extensions: { "moves.ts": ORDERED } }, async (s) => {

@@ -51,6 +51,26 @@ export function familyOf(model: Pick<AnyModel, "id">): string {
   return named ?? FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? /^@?([a-z0-9-]+)(?:\/|\.(?=[a-z]))/.exec(id)?.[1] ?? name;
 }
 
+/** What a host writes ahead of an id and what names no maker: the account at Fireworks, and the sign of OpenRouter for a newest version. */
+const HOST = /^(?:accounts\/[^/]+\/(?:models|routers)\/|~)/;
+/** Makers that `familyOf` does not tell by the name of a model. */
+const MAKERS: ReadonlyArray<[RegExp, string]> = [
+  [/minimax/, "minimax"],
+  [/^nvidia[/.]|nemotron/, "nvidia"],
+  [/magistral|ministral|voxtral/, "mistral"],
+];
+
+/** Who made a model, for the question whether a check runs at its author's maker. Records name a provider by `familyOf`, so those names stay as they are. */
+export function makerOf(model: Pick<AnyModel, "id">): string {
+  const id = model.id.toLowerCase().replace(HOST, "");
+  return MAKERS.find(([pattern]) => pattern.test(id))?.[1] ?? familyOf({ id });
+}
+
+/** The names by which a check stays outside of a model: its family, and its maker behind a word and a space. No id has a space, so neither can pass for the other. */
+export const namesOf = (model: Pick<AnyModel, "id">): string[] => [familyOf(model), `maker ${makerOf(model)}`];
+
+export const isOf = (model: Pick<AnyModel, "id">, names: ReadonlySet<string>): boolean => namesOf(model).some((name) => names.has(name));
+
 export const isRouter = ({ api }: { api?: string }): boolean => api === "pi-virtual";
 
 /**
@@ -61,7 +81,7 @@ export const isRouter = ({ api }: { api?: string }): boolean => api === "pi-virt
 export function orderApart(order: string | undefined, apart: readonly string[]): string {
   return (order ?? "")
     .split(/\s+/)
-    .filter((ref) => ref && !apart.includes(familyOf({ id: ref.slice(ref.indexOf("/") + 1) })))
+    .filter((ref) => ref && !isOf({ id: ref.slice(ref.indexOf("/") + 1) }, new Set(apart)))
     .join(" ");
 }
 
@@ -139,7 +159,7 @@ export function firstModel(usable: readonly AnyModel[], names: readonly string[]
     } catch {
       continue;
     }
-    if (!avoid.has(familyOf(model))) return { ...request, model };
+    if (!isOf(model, avoid)) return { ...request, model };
   }
   return undefined;
 }

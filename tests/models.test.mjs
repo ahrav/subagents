@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { baseName, chooseEffort, familyOf, findModel, firstModel, ladderOrder, orderApart, parseModelRequest, stepDown } from "../src/models.ts";
+import { baseName, chooseEffort, familyOf, findModel, firstModel, ladderOrder, makerOf, namesOf, orderApart, parseModelRequest, stepDown } from "../src/models.ts";
 
 const model = (provider, id, thinkingLevelMap) => ({ provider, id, reasoning: true, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) });
 const opus = model("amazon-bedrock", "global.anthropic.claude-opus-5-6", { xhigh: "xhigh", max: "max" });
@@ -16,6 +16,19 @@ test("base names and families ignore the route", () => {
   assert.equal(baseName(astra.id), "gpt-6.2-astra");
   assert.equal(baseName(opusRouter.id), "claude-opus-5.6");
   assert.deepEqual([opus, astra, glm, model("x", "strange-1")].map(familyOf), ["anthropic", "openai", "zai", "strange-1"]);
+});
+
+test("a model has one maker under each host that serves it", () => {
+  const of = (...ids) => ids.map((id) => makerOf({ id }));
+  assert.deepEqual(of("accounts/fireworks/models/minimax-m3", "accounts/fireworks/routers/minimax-latest", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMaxAI/MiniMax-M3", "minimax/minimax-m3"), Array(6).fill("minimax"));
+  assert.deepEqual(of("accounts/fireworks/models/nemotron-3-ultra-nvfp4", "nvidia/nemotron-3-ultra", "nvidia/Llama-3.1-Nemotron-70B-Instruct-HF", "nvidia/Llama3-ChatQA-1.5-70B"), Array(4).fill("nvidia"));
+  assert.deepEqual(of("~openai/gpt-astra-latest", "openai/gpt-6.2-astra", "~anthropic/claude-opus-latest"), ["openai", "openai", "anthropic"]);
+  assert.deepEqual(of("accounts/fireworks/models/strange-1", "accounts/fireworks/models/other-1", "ministral-8b-latest"), ["strange-1", "other-1", "mistral"]);
+  for (const { id } of all) assert.equal(makerOf({ id }), familyOf({ id }));
+  // A maker that tuned another one's model has two names, and each counts for what it is.
+  const tuned = { provider: "a", id: "nvidia/Mistral-NeMo-Minitron-8B-Instruct" };
+  assert.deepEqual(namesOf(tuned), ["mistral", "maker nvidia"]);
+  assert.equal(firstModel([tuned, { provider: "a", id: "ministral-8b-latest" }], ["Mistral-NeMo", "ministral-8b"], "a", new Set(namesOf(tuned)))?.model.id, "ministral-8b-latest");
 });
 
 test("a level suffix is split off, and any other colon stays", () => {
