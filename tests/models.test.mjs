@@ -18,6 +18,14 @@ test("base names and families ignore the route", () => {
   assert.deepEqual([opus, astra, glm, model("x", "strange-1")].map(familyOf), ["anthropic", "openai", "zai", "strange-1"]);
 });
 
+test("a model has one family under each host that serves it", () => {
+  const of = (...ids) => ids.map((id) => familyOf({ id }));
+  assert.deepEqual(of("accounts/fireworks/models/minimax-m3", "accounts/fireworks/routers/minimax-latest", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMaxAI/MiniMax-M3", "minimax/minimax-m3"), Array(6).fill("minimax"));
+  assert.deepEqual(of("accounts/fireworks/models/nemotron-3-ultra-nvfp4", "nvidia/nemotron-3-ultra"), ["nvidia", "nvidia"]);
+  assert.deepEqual(of("~openai/gpt-astra-latest", "openai/gpt-6.2-astra", "~anthropic/claude-opus-latest"), ["openai", "openai", "anthropic"]);
+  assert.deepEqual(of("accounts/fireworks/models/strange-1", "accounts/fireworks/models/other-1", "ministral-8b-latest"), ["strange-1", "other-1", "mistral"]);
+});
+
 test("a level suffix is split off, and any other colon stays", () => {
   assert.deepEqual(parseModelRequest("a/b:high"), { text: "a/b", effort: "high" });
   assert.deepEqual(parseModelRequest("a/b:free"), { text: "a/b:free" });

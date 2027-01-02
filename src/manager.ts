@@ -236,6 +236,13 @@ interface Choice {
 
 const familyOfRef = (ref: string): string => familyOf({ id: ref.slice(ref.indexOf("/") + 1) });
 
+/** The name that a family had in a record of an earlier version, as it is now. `accounts` stood for each maker at Fireworks, and the model that was stopped tells which. */
+const familyNow = (family: string, ref = ""): string => (family === "accounts" && ref ? familyOfRef(ref) : /^~|^(?:minimax|ministral|magistral|voxtral|nemotron)/.test(family) ? familyOf({ id: family }) : family);
+const readSaved = (child: Saved): Saved => {
+  const { stops, apart, ran, model } = child;
+  return { ...child, ...(stops ? { stops: stops.map((stop) => ({ ...stop, by: familyNow(stop.by, (ran ?? { model }).model) })) } : {}), ...(apart ? { apart: apart.map((family) => familyNow(family)) } : {}) };
+};
+
 const textsOf = ({ brief = [], said = [] }: Saved): string[] => [...brief, ...said];
 
 function follow(child: Saved, message: AnswerEnd, through = false, of = textsOf(child)): void {
@@ -349,7 +356,7 @@ export class Manager {
     const held = new Set(this.children.keys());
     const last = new Map<string, Saved>();
     for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type === "custom" && entry.customType === ENTRY && !held.has((entry.data as Saved).id)) last.set((entry.data as Saved).id, entry.data as Saved);
+      if (entry.type === "custom" && entry.customType === ENTRY && !held.has((entry.data as Saved).id)) last.set((entry.data as Saved).id, readSaved(entry.data as Saved));
     }
     const found = [...last.values()].map((data): Child => ({ ...data, stops: this.stopsOf(data), waiting: [], watchers: 0 }));
     for (const child of found) {
@@ -480,14 +487,16 @@ export class Manager {
     };
     for (const { customType, data } of this.records()) {
       if (customType === ENTRY) {
-        const one = data as Saved;
+        const one = readSaved(data as Saved);
         last.set(one.id, one);
         for (const key of said.keys()) if (key.startsWith(`${one.id} `)) said.delete(key);
         take(one, one.stops ?? (asked(one) ? this.stopsOf(one) : []));
       }
       if (customType !== ANSWER) continue;
       const { kind, of } = data as Answer;
-      for (const { id, by } of of) {
+      for (const { id, by: was } of of) {
+        const before = last.get(id);
+        const by = familyNow(was, before && (before.ran ?? before).model);
         said.set(`${id} ${by}`, kind);
         const one = found.get(`${id} ${by}`);
         if (one?.kind === "unknown") one.kind = kind;
@@ -743,7 +752,7 @@ export class Manager {
   /** Says which answers of a child came from a family that it was to stay outside of. An extension of the child can move it there. */
   private mixed(child: Child): string | undefined {
     const by = Object.entries(joined(child.by, child.pass?.progress.by));
-    const inside = by.filter(([ref]) => child.apart?.includes(familyOfRef(ref)));
+    const inside = by.filter(([ref]) => child.apart?.some((family) => family === familyOfRef(ref) || (family === "accounts" && ref.includes("/accounts/"))));
     if (!inside.length) return undefined;
     const all = by.reduce((sum, [, n]) => sum + n, 0);
     return `${inside.map(([ref, n]) => `${n} of its ${all} answers came from ${ref}`).join(", ")}, a model of the family that it was to stay outside of. Its word is not wholly that of a second family.`;
@@ -849,7 +858,7 @@ export class Manager {
       suffix = asked.effort;
       by = asked.text;
       refuse(stands, makerFor(model, stands));
-      if (avoid.has(familyOf(model))) throw new Error(`No subagent was started. ${refOf(model)} is of the family ${familyOf(model)}, and so is the author "${inert(request.against ?? "")}", so this would be no check by a second family. Name a model of another family, or name none and Agent takes one.`);
+      if (avoid.has(familyOf(model))) throw new Error(`No subagent was started. ${refOf(model)} is of the family ${familyOf(model)}, and so is the author "${inert(request.against ?? "")}", so this would be no check by a second family. Name a model of another family, or name none, and Agent takes one where this session has one.`);
     } else {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
       const mine = own?.model ? firstModel(usable, [own.model], provider, outside, near) : undefined;

@@ -250,6 +250,46 @@ await run("a check that names a model of its author's own family starts nothing 
   s.fails(4, /^No subagent was started/);
 });
 
+await run("a check at a host that serves several makers goes by the maker of each model", { settings: { enabledModels: ["scripted/*", "second/**"] }, env: { SCRIPT_SECOND: "accounts/hosted/models/minimax-m3,accounts/hosted/models/nemotron-3,MiniMax-M4" } }, async (s) => {
+  const ask = (more) => agent(script({ text: "seen" }), { run_in_background: false, ...more });
+  await s.prompt(ask({ name: "author", model: "second/accounts/hosted/models/minimax-m3" }), ask({ against: "author", model: "second/accounts/hosted/models/nemotron-3" }), ask({ against: "author", model: "second/MiniMax-M4" }), { text: "ok" });
+  await s.settled(1, 40_000);
+  const [, other, same] = s.results("Agent").map((r) => r.text);
+  assert.match(other, /state="done"/);
+  assert.match(same, /^No subagent was started\. second\/MiniMax-M4 is of the family minimax/);
+  s.fails(1, /^No subagent was started/);
+});
+
+await test("a record with an earlier name of a family still says what a check was to stay outside of, and holds a stopped brief", { timeout: 90_000 }, async (t) => {
+  const host = { settings: { enabledModels: ["scripted/*", "second/**"] }, env: { SCRIPT_SECOND: "MiniMax-M2.7,MiniMax-M4,accounts/hosted/models/strange-1" } };
+  let s = Session.start(host);
+  t.after(() => s.child.kill("SIGKILL"));
+  const ask = (prompt, more) => agent(prompt, { run_in_background: false, ...more });
+  const [mini, hosted] = ["M", "strange"].map((at) => script({ error: "Provider stopped with: content_filtered", at, text: "answered" }));
+  await s.prompt(ask(script({ text: "seen" }), { name: "check", model: "second/MiniMax-M2.7" }), ask(mini, { name: "one", model: "second/MiniMax-M2.7" }), ask(hosted, { name: "two", model: "second/accounts/hosted/models/strange-1" }), { text: "ok" });
+  await s.settled(1, 30_000);
+  s.lost = ["one 1", "two 1"];
+  const file = (await s.rpc({ type: "get_state" })).data.sessionFile;
+  await s.stop({ keep: true });
+  const lines = fs.readFileSync(file, "utf8").split("\n").map((line) => {
+    if (!line.includes('"customType":"subagents"')) return line;
+    const record = JSON.parse(line);
+    if (record.data.name === "check") record.data.apart = ["minimax-m2.7"];
+    for (const stop of record.data.stops ?? []) stop.by = { minimax: "minimax-m2.7", "strange-1": "accounts" }[stop.by];
+    return JSON.stringify(record);
+  });
+  fs.writeFileSync(file, lines.join("\n"));
+  s = Session.start({ ...host, dir: s.dir, args: ["--continue"] });
+  await s.prompt(call("get_subagent_result", { agent_id: "check" }), ...["MiniMax-M2.7", "MiniMax-M4"].map((id) => ask(mini, { model: `second/${id}` })), ask(hosted, { model: "second/accounts/hosted/models/strange-1" }), ask(mini, { model: "gpt-one" }), { text: "ok" });
+  await s.settled(1, 30_000);
+  assert.match(s.results("get_subagent_result")[0].text, /1 of its 1 answers came from second\/MiniMax-M2\.7, a model of the family that it was to stay outside of/);
+  const results = s.results("Agent").map((r) => r.text);
+  for (const text of results.slice(0, 3)) assert.match(text, /^Nothing went out: /);
+  assert.match(results[3], /state="done"[^]*answered/);
+  s.fails(3, /^Nothing went out/);
+  await s.stop();
+});
+
 /** An extension of the login: it says which order it was given, and moves the session to the model in MOVE ahead of the second answer. */
 const ORDERED = `import { appendFileSync } from "node:fs";
 export default (pi) => {

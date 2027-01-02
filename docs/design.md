@@ -62,8 +62,9 @@ The design follows a review of how subagent tools were used across a large set o
 7. When the parent process ends, its children end. Their sessions can be resumed.
 8. Commands of `wait_for` pass through the same `tool_call` guards as `bash`.
 9. The children of a pair run on two families, and their answers arrive together. A check
-   that is started with `against` runs on another family than its author. A call that names
-   a model of the author's family for it starts nothing and says which family that is.
+   with `against` is started on another family than its author's. A call that names a model
+   of the author's family for it starts nothing and says which family that is. A router or
+   an extension of the child can still take the check there, and then its result says so.
 10. While a child or a wait is at work, the strip says so, and says whether the session goes on by itself.
 11. A frame of the screen draws the steps it shows. What tools printed is read when a step is opened.
 12. A pass fails when an extension of the child takes its message and starts no
