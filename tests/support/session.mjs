@@ -134,6 +134,11 @@ export class Session {
 
   /** Requests the scripted provider has answered; depth 0 is the main session. */
   requests(depth) {
+    return this.asks(depth).filter((r) => !r.cut);
+  }
+
+  /** Each request that reached the provider, also one that was aborted ahead of it. */
+  asks(depth) {
     if (!fs.existsSync(this.log)) return [];
     const all = fs.readFileSync(this.log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     return depth === undefined ? all : all.filter((r) => r.depth === depth);

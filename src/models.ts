@@ -40,10 +40,15 @@ const FAMILIES: ReadonlyArray<[RegExp, string]> = [
   [/llama/, "meta"],
 ];
 
-/** Models trained by one lab share a family. An unrecognized model is a family of its own. */
+const ALIASES: Readonly<Record<string, string>> = { "x-ai": "xai", "z-ai": "zai", moonshotai: "moonshot", mistralai: "mistral", "meta-llama": "meta" };
+
+/** Models trained by one lab share a family. A maker that the id names goes ahead of the model's name, and an unrecognized model without one is a family of its own. */
 export function familyOf(model: Pick<AnyModel, "id">): string {
   const name = baseName(model.id);
-  return FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? name;
+  const id = model.id.toLowerCase().replace(ROUTE, "");
+  const makers = id.split(/[/.]/).slice(0, -1).map((part) => ALIASES[part] ?? part);
+  const named = makers.find((maker) => FAMILIES.some(([, family]) => family === maker));
+  return named ?? FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? /^@?([a-z0-9-]+)(?:\/|\.(?=[a-z]))/.exec(id)?.[1] ?? name;
 }
 
 /**

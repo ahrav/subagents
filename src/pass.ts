@@ -2,7 +2,7 @@ import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { type Exit, PiProcess } from "./process.ts";
 import { REPORT_KEY, type Report, addUsage, noUsage, parseReport } from "./protocol.ts";
 import { Receipts } from "./receipts.ts";
-import { type Ended, isAnswered } from "./stops.ts";
+import { type Ended, isAnswered, isWhole } from "./stops.ts";
 import { inert } from "./tags.ts";
 import { AGENT_TOOLS } from "./tools.ts";
 
@@ -73,7 +73,7 @@ export interface Command {
 }
 
 interface Part {
-  type?: string;
+  type: string;
   text?: string;
   name?: string;
   arguments?: Record<string, unknown>;
@@ -187,6 +187,8 @@ export class Pass {
   private threw = { times: 0, first: "" };
   /** Whether pi has taken the brief and the model has not read it so far. The next message that the model reads is then the brief, and none of the later ones. */
   private briefWaits = false;
+  /** The messages that the record got since the last answer. */
+  private fresh = 0;
   /** The tool calls at work, by id. */
   private readonly commands = new Map<string, Command>();
 
@@ -220,7 +222,8 @@ export class Pass {
     // A run that an extension of the child starts by itself does not end the pass ahead of the brief.
     this.open += 1;
     try {
-      const [why] = await Promise.all([this.refusal(), this.process.request({ type: "set_session_name", name: title })]);
+      const [there] = await Promise.all([this.place(), this.process.request({ type: "set_session_name", name: title })]);
+      const why = await this.refuses(there);
       if (why) return this.fail(`its brief did not go out. ${why}`);
       if (this.outcome) return;
       void this.submit({ type: "prompt", message: prompt }, () => (this.briefWaits = true)).catch((error: Error) => this.fail(`it did not accept its brief: ${error.message}`));
@@ -232,18 +235,18 @@ export class Pass {
     }
   }
 
-  /** Asks the child where its model is, and the session whether something may go there. */
-  private async refusal(message?: string): Promise<string | undefined> {
+  /** Where the child says that its model is. */
+  private async place(): Promise<Place | undefined> {
     let there: Place | undefined;
     await this.process.request({ type: "get_state" }, (data) => (there = (data as { model?: Place }).model));
-    return this.refuses(there, message);
+    return there;
   }
 
   /** Throws where the session may not send to the child's model as it is now. A child that has ended is no error here. */
   private async allow(message: string): Promise<void> {
     await this.briefed;
     if (this.outcome) return;
-    const why = await this.refusal(message).catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${inert(error.message)}` : undefined));
+    const why = await this.place().then((there) => this.refuses(there, message)).catch((error: Error) => (this.process.running ? `The child does not say which model it runs on: ${inert(error.message)}` : undefined));
     if (why) throw new Error(`Nothing was sent. ${why}`);
   }
 
@@ -289,10 +292,8 @@ export class Pass {
     if (this.outcome) return "over";
     this.open += 1;
     try {
-      await this.process.request({ type: "abort" });
-      return await this.steer(message, onRead);
-    } catch {
-      return "over";
+      const cut = await this.process.request({ type: "abort" }).then(() => true, () => false);
+      return cut ? await this.steer(message, onRead) : "over";
     } finally {
       this.open -= 1;
       this.maybeFinish();
@@ -379,6 +380,7 @@ export class Pass {
           this.briefWaits = false;
         } else if (this.progress.phase !== "starting" && this.progress.unread > 0 && !this.outcome) {
           this.progress.unread -= 1;
+          this.fresh += 1;
         }
         break;
       }
@@ -442,8 +444,10 @@ export class Pass {
     if (this.last) this.earlierText = textOf(this.last) || this.earlierText;
     // An extension that guards a stop aborts the run which would follow it. The stop is then how the pass ended, and the abort says nothing new.
     if (message.stopReason !== "aborted" || this.last?.stopReason !== "error") this.last = message;
+    else this.progress.unread += this.fresh;
+    this.fresh = 0;
     // A message that waits for the child's next step has no answer yet.
-    this.onAnswer(message, isAnswered(message) && this.progress.unread === 0);
+    this.onAnswer(message, isWhole(message) && this.progress.unread === 0);
     this.spent.turns += 1;
     addUsage(this.spent.usage, message.usage);
     if (message.thinkingLevel) this.progress.effort = message.thinkingLevel;

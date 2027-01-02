@@ -1,4 +1,4 @@
-import { StringEnum } from "@earendil-works/pi-ai";
+import { StringEnum, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { installLadder } from "./ladder.ts";
@@ -41,8 +41,8 @@ const REFUSED = {
 };
 
 /** pi hands arguments outside the schema on to the tool. A false or empty one asks for nothing. */
-function refuse(params: object): void {
-  const asked = Object.entries(REFUSED).filter(([name]) => (params as Record<string, unknown>)[name]);
+function refuse(params: Record<string, unknown>): void {
+  const asked = Object.entries(REFUSED).filter(([name]) => params[name]);
   if (asked.length) throw new Error(`No subagent was started. ${asked.map(([, way]) => way).join(" ")}`);
 }
 
@@ -221,9 +221,11 @@ export default function subagents(pi: ExtensionAPI): void {
   let shown: string | undefined;
   let widget: Strip | undefined;
   let waits: Waits;
+  /** True for a child behind a stop. Its model gets nothing more, so neither a wait nor a child of its own holds its result back. */
+  let over = false;
 
   // Behind an abort a notice waits for the next message, and in a child that comes with its next pass. So it holds this one open no longer.
-  const pending = (): number => manager.activeCount + waits.size + (manager.inbox.session === "held" ? 0 : manager.inbox.size);
+  const pending = (): number => (over ? 0 : manager.activeCount + waits.size + (manager.inbox.session === "held" ? 0 : manager.inbox.size));
   const show = (): void => {
     if (level > 0) {
       // A child that still waits must say so before it settles. A lower count waits for the end of a turn, when the run it caused is on the parent's record. Behind an abort no run follows.
@@ -263,11 +265,13 @@ export default function subagents(pi: ExtensionAPI): void {
   });
   pi.on("tool_execution_end", ({ toolCallId }) => void manager.lines.delete(toolCallId));
   let stops: Stop[] = [];
-  const stopped = ({ model }: ExtensionContext): boolean => model !== undefined && stops.some(({ kind, by }) => kind !== "over" && by === familyOf(model));
-  if (level > 0) {
-    pi.on("message_end", ({ message }) => void (message.role === "assistant" && (stops = stopsAfter(stops, message as Ended, []))));
-    pi.on("message_start", ({ message }, ctx) => void (message.role === "user" && stopped(ctx) && ctx.abort()));
-  }
+  const stopped = ({ mode, model }: ExtensionContext): boolean => (level > 0 || mode === "print" || mode === "json") && model !== undefined && stops.some(({ kind, by }) => kind !== "over" && by === familyOf(model));
+  pi.on("message_end", ({ message }) => void (message.role === "assistant" && (stops = stopsAfter(stops, message as Ended, []))));
+  pi.on("agent_end", ({ messages }, ctx) => {
+    const last = messages.at(-1);
+    if (last?.role === "assistant" && isRetryableAssistantError(last) && stopped(ctx)) ctx.abort();
+  });
+  if (level > 0) pi.on("message_start", ({ message }, ctx) => void (message.role === "user" && stopped(ctx) && ctx.abort()));
   if (level < manager.config.maxDepth) registerAgentTools(pi, manager, attend);
   registerWait(pi, waits);
   if (level === 0) registerView(pi, manager, waits, manager.config.key);
@@ -326,7 +330,7 @@ export default function subagents(pi: ExtensionAPI): void {
   const { inbox } = manager;
   pi.on("input", (event) => {
     if (event.source === "extension") return;
-    stops = [];
+    if (level === 0) stops = [];
     inbox.userSpoke();
   });
   pi.on("before_agent_start", (event) => {
@@ -336,6 +340,7 @@ export default function subagents(pi: ExtensionAPI): void {
     return message && { message };
   });
   pi.on("agent_start", () => {
+    over = false;
     inbox.started();
     show();
   });
@@ -356,6 +361,7 @@ export default function subagents(pi: ExtensionAPI): void {
     return message && { entries: [...event.entries, { type: "custom_message" as const, ...message }], continue: true };
   });
   pi.on("agent_settled", (event, ctx) => {
+    over = level > 0 && stopped(ctx);
     inbox.settled(event.aborted || stopped(ctx));
     report();
     show();

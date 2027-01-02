@@ -23,17 +23,18 @@ looks through session files tells the file of a child from yours. A session that
 
 The session has a custom entry `subagents` for each change of a child. Its field `stop` has the provider's words of a stop that
 no answer has followed. Its field `stops` has an item for each provider that stopped something in the child's record:
-`by`, the maker of the model, such as `anthropic`; `words`, those of the provider; `of`, the SHA-256 of each text that was
-stopped, without the space around it; and `kind`:
+`by`, the maker of the model, such as `anthropic`; `words`, those of the provider; `rawStopReason`, the typed reason of that
+answer where it had one; `of`, the SHA-256 of each text that was stopped, without the space around it; and `kind`:
 
 | `kind` | The texts are held back from |
 |---|---|
 | `filter` | The models of that provider |
 | `harm` | Every model |
 | `unknown` | Every model, until the sender says what the end was |
-| `over` | None. An answer followed, or the sender called it no stop |
+| `over` | None. A whole answer of that provider followed, or the sender called it no stop |
 
-The model's own decline leaves neither field. An entry of an earlier version has no `stops`, and its words tell the kind.
+The model's own decline leaves neither field. An entry of an earlier version has no `stops`. The child's session file then
+tells them, or the words in `stop` where that file is gone.
 An entry `subagents-answer` holds what a sender said of ends of the kind `unknown`: `said`, the `kind` that it gave them, and
 `of`, each child by its `id` with `by`.
 

@@ -13,7 +13,7 @@ import { givenBy, isPi } from "./process.ts";
 import { type AnyModel, type Effort, chooseEffort, familyOf, findModel, firstModel, isEffort, ladderOrder, orderApart, parseModelRequest, refOf } from "./models.ts";
 import { BEGUN_EVENT, type Became, type Begun, type ChildRef, DEPTH_ENV, ENDED_EVENT, type Ended, NEAR_ENV, PARENT_ENV, PARENT_FILE_ENV, type RoleDirs, ROLES_EVENT, type Report, TOLD_EVENT, type Told, addUsage, depth, noUsage } from "./protocol.ts";
 import { type Role, type Roles, loadRoles } from "./roles.ts";
-import { type Ended as AnswerEnd, type Stop, holding, isAnswered, kindOf, parted, saidToBe, stepBehind, stopIn, stopsAfter, withStop } from "./stops.ts";
+import { type Ended as AnswerEnd, type Stop, holding, isWhole, kindOf, parted, saidToBe, stepBehind, stopIn, stopsAfter, withStop } from "./stops.ts";
 import { inert, tag } from "./tags.ts";
 import { AGENT_TOOLS, planTools } from "./tools.ts";
 
@@ -49,8 +49,6 @@ export interface Saved {
   said?: string[];
   /** The words of a provider's stop that no answer has followed. */
   stop?: string;
-  /** The digests that stood behind a stop until an answer followed in this pass. */
-  freed?: string[];
   stops?: Stop[];
   /** The model and level that gave the last answer, where they differ from the launch. */
   ran?: { model: string; effort: string };
@@ -147,18 +145,23 @@ interface Standing extends Stop {
 
 const step = (one: Stop, all: readonly Stop[]): string => stepBehind(one.kind, [...new Set(all.filter(({ kind }) => kind === "filter").map(({ by }) => by))]);
 
+const busy = ({ name }: Standing): string => `"${name}" is still at work on it. Wait for its result.`;
+
 /** Thrown for a brief that a provider stopped, with the words of that stop. */
 class StoppedBrief extends Error {
   readonly stop: string;
-  constructor(one: Standing, all: readonly Standing[], next = one.atWork ? `"${one.name}" is still at work on it. Wait for its result.` : step(one, all)) {
+  constructor(one: Standing, all: readonly Standing[], next = one.atWork ? busy(one) : step(one, all)) {
     super(`Nothing went out: the provider stopped this same brief in "${one.name}" (${inert(one.words)}). ${next}`);
     this.stop = one.words;
   }
 }
 
+const blocker = (all: readonly Standing[], maker?: string): Standing | undefined => all.find(({ atWork, kind }) => atWork && kind !== "over") ?? holding(all, maker);
+
 /** Throws where one of `all` holds its text back from the models of `maker`, or from every model where no maker is given. */
-function refuse(all: readonly Standing[], maker?: string): void {
-  const one = all.find(({ atWork, kind }) => atWork && kind !== "over") ?? holding(all, maker);
+function refuse(all: readonly Standing[], maker?: string, child?: Child): void {
+  const one = blocker(all, maker);
+  if (one && one.id === child?.id) throw new Error(`Nothing was sent. The provider stopped the last request of ${one.name} (${inert(one.words)}), and a message would send it again. ${step(one, all)}`);
   if (one) throw new StoppedBrief(one, all);
 }
 
@@ -213,6 +216,7 @@ const ranOn = (child: Child): { model: string; effort: string } => (child.pass ?
 /** The parts of a session file's record that say what became of a child. */
 interface SessionRecord {
   type: string;
+  id: string;
   parentSession?: string;
   customType?: string;
   data?: unknown;
@@ -235,15 +239,18 @@ const familyOfRef = (ref: string): string => familyOf({ id: ref.slice(ref.indexO
 const textsOf = ({ brief = [], said = [] }: Saved): string[] => [...brief, ...said];
 
 function follow(child: Saved, message: AnswerEnd, through = false): void {
-  child.stops = stopsAfter(child.stops ?? [], message, textsOf(child));
-  if (stopIn(message)) child.stop = holding(child.stops, familyOf({ id: message.model ?? "" }))!.words;
-  else if (isAnswered(message)) delete child.stop;
+  const stop = stopIn(message);
+  child.stops = stopsAfter(child.stops ?? [], message, textsOf(child), stop);
+  if (stop) child.stop = holding(child.stops, familyOf({ id: message.model ?? "" }))!.words;
+  else if (isWhole(message)) delete child.stop;
   if (through) child.said = [];
 }
 
 const standsIn = ({ stop, stops = [] }: Saved): Stop | undefined => stops.find(({ kind, words }) => kind !== "over" && words === stop);
 
-const withStops = (stops: readonly Stop[] = [], stands: readonly Standing[]): Stop[] => stands.reduce<Stop[]>((all, { by, kind, words, of }) => (kind === "filter" ? withStop(all, { by, kind, words, of }) : all), [...stops]);
+const bare = ({ id: _id, name: _name, atWork: _atWork, ...stop }: Standing): Stop => stop;
+
+const withStops = (stops: readonly Stop[] = [], stands: readonly Standing[]): Stop[] => stands.reduce<Stop[]>((all, one) => (one.kind === "filter" ? withStop(all, bare(one)) : all), [...stops]);
 
 /** When a stop blocks the record at the child's launch model, the next pass uses the model that the child's guard selected. */
 function seatOf(child: Saved): { model: string; effort: string } {
@@ -346,7 +353,9 @@ export class Manager {
     }
     const found = [...last.values()].map((data): Child => ({ ...data, stops: this.stopsOf(data), waiting: [], watchers: 0 }));
     for (const child of found) {
-      if (!last.get(child.id)?.stops && !standsIn(child)) delete child.stop;
+      const one = last.get(child.id)?.stops ? undefined : (standsIn(child) ?? holding(child.stops ?? []));
+      if (one) child.stop = one.words;
+      else if (!last.get(child.id)?.stops) delete child.stop;
       this.keep(child);
     }
     const cut = found.filter(active);
@@ -430,98 +439,86 @@ export class Manager {
     return child;
   }
 
-  private stopsOf(child: Saved, wanted?: string): Stop[] {
-    const { stop: words, stops, ran, model } = child;
-    const of = textsOf(child);
-    if (stops || words === undefined || (wanted !== undefined && !of.includes(wanted))) return stops ?? [];
-    const kind = kindOf(words);
-    if (kind === "declined") return [];
-    const seen = this.replay({ ...child, stops: [] as Stop[] }).stops.filter((stop) => stop.kind !== "over");
-    const makers = seen.length ? seen.map(({ by }) => by) : [model, (ran ?? { model }).model].map(familyOfRef);
-    return [...new Set(makers)].map((by) => ({ by, kind, words, of }));
+  private stopsOf(child: Saved): Stop[] {
+    const { stops, stop: words, state, ran, model, part } = child;
+    if (stops || (words === undefined && state !== "failed" && state !== "stopped")) return stops ?? [];
+    const seen = this.replay({ ...child, stops: [] as Stop[] }, part?.[0]).stops;
+    const kind = words === undefined ? "declined" : kindOf(words);
+    if (seen.length || words === undefined || kind === "declined") return seen;
+    return [...new Set([model, (ran ?? { model }).model].map(familyOfRef))].map((by) => ({ by, kind, words, of: textsOf(child) }));
   }
 
-  private stopsNow(child: Child): Stop[] {
-    const known = child.stops ?? [];
-    if (child.pass) return known;
-    const later = this.replay({ ...child, stops: [] as Stop[] }, child.part?.[1]).stops;
-    return later.reduce((all, stop) => (all.some(({ by, words }) => by === stop.by && words === stop.words) ? all : withStop(all, stop)), known);
-  }
-
-  private records(): SessionRecord[][] {
+  private records(): SessionRecord[] {
     const { ctx } = this.live();
-    const sources: SessionRecord[][] = [ctx.sessionManager.getEntries()];
+    const all: SessionRecord[] = [...ctx.sessionManager.getEntries()];
     const seen = new Set<string>();
     for (let from = ctx.sessionManager.getHeader()?.parentSession; from !== undefined && !seen.has(from); ) {
       seen.add(from);
-      const records: SessionRecord[] = [];
-      readRecords<SessionRecord>(from, (head) => head.startsWith('{"type":"session"') || [ENTRY, ANSWER].some((type) => head.startsWith(`{"type":"custom","customType":"${type}"`)), (record) => void records.push(record));
-      sources.unshift(records);
-      from = records.find((record) => record.type === "session")?.parentSession;
+      const above: SessionRecord[] = [];
+      readRecords<SessionRecord>(from, (head) => head.startsWith('{"type":"session"') || [ENTRY, ANSWER].some((type) => head.startsWith(`{"type":"custom","customType":"${type}"`)), (record) => void above.push(record));
+      all.unshift(...above);
+      from = above.find((record) => record.type === "session")?.parentSession;
     }
-    return sources;
+    // A fork begins with the records of the session above it, so each counts where it stands first.
+    const ids = new Set<string>();
+    return all.filter(({ id, type }) => type === "custom" && !ids.has(id) && ids.add(id));
   }
 
-  private standing(text: string): Standing[] {
-    const wanted = digest(text);
+  private standing(texts: readonly string[], child?: Child): Standing[] {
     const found = new Map<string, Standing>();
+    const last = new Map<string, Saved>();
+    const said = new Map<string, Stop["kind"]>();
+    const asked = (one: Saved): boolean => one.id === child?.id || textsOf(one).some((text) => texts.includes(text));
     const take = ({ id, name }: Saved, stops: readonly Stop[] = [], atWork = false): void => {
-      for (const stop of stops) if (stop.of.includes(wanted)) found.set(`${id} ${stop.by}`, { ...stop, id, name, atWork });
+      for (const stop of stops) if (stop.kind === "harm" || found.get(`${id} ${stop.by}`)?.kind !== "harm") found.set(`${id} ${stop.by}`, { ...stop, id, name, atWork });
     };
-    for (const records of this.records()) {
-      const last = new Map<string, Saved>();
-      const said = new Map<string, Stop["kind"]>();
-      for (const { type, customType, data } of records) {
-        if (type === "custom" && customType === ANSWER) {
-          const { kind, of } = data as Answer;
-          for (const { id, by } of of) {
-            said.set(`${id} ${by}`, kind);
-            const one = found.get(`${id} ${by}`);
-            if (one) one.kind = kind;
-          }
-        }
-        if (type !== "custom" || customType !== ENTRY) continue;
-        const child = data as Saved;
-        last.set(child.id, child);
-        if (child.freed?.includes(wanted)) for (const one of found.values()) if (one.id === child.id) one.kind = "over";
-        take(child, this.stopsOf(child, wanted));
+    for (const { customType, data } of this.records()) {
+      if (customType === ENTRY) {
+        const one = data as Saved;
+        last.set(one.id, one);
+        for (const key of said.keys()) if (key.startsWith(`${one.id} `)) said.delete(key);
+        take(one, one.stops ?? (asked(one) ? this.stopsOf(one) : []));
       }
-      for (const child of last.values()) {
-        if (!active(child) || !textsOf(child).includes(wanted) || this.children.get(child.id)?.pass) continue;
-        const { stops } = this.replay({ ...child, stops: this.stopsOf(child) }, child.part?.[0]);
-        take(child, stops.map((stop) => ({ ...stop, kind: (stop.kind === "unknown" && said.get(`${child.id} ${stop.by}`)) || stop.kind })));
+      if (customType !== ANSWER) continue;
+      const { kind, of } = data as Answer;
+      for (const { id, by } of of) {
+        said.set(`${id} ${by}`, kind);
+        const one = found.get(`${id} ${by}`);
+        if (one?.kind === "unknown") one.kind = kind;
       }
     }
-    for (const child of this.children.values()) if (child.pass) take(child, child.stops, child.stop !== undefined);
-    return [...found.values()];
+    for (const one of last.values()) {
+      if (this.children.get(one.id)?.pass || !asked(one) || (!active(one) && one.id !== child?.id)) continue;
+      const before = [...found.values()].filter(({ id }) => id === one.id).map(bare);
+      const { stops } = this.replay({ ...one, stops: before }, one.part?.[active(one) ? 0 : 1]);
+      take(one, stops.map((stop) => ({ ...stop, kind: (stop.kind === "unknown" && said.get(`${one.id} ${stop.by}`)) || stop.kind })));
+    }
+    for (const one of this.children.values()) if (one.pass) take(one, one.stops, one !== child && one.stop !== undefined);
+    const stands = [...found.values()].filter(({ id, of }) => id === child?.id || of.some((text) => texts.includes(text)));
+    // The branch of this session can lack what was said of the child on another one.
+    if (child && !child.pass) child.stops = stands.filter(({ id }) => id === child.id).map(bare);
+    return stands;
   }
 
-  private withAnswer(text: string, call?: string, child?: Child): { text: string; stands: Standing[] } {
-    const { says = this.lines.get(call ?? ""), rest } = parted(text);
-    const stands = this.standing(rest);
-    const own = child ? this.stopsNow(child).map((stop): Standing => ({ ...stop, id: child.id, name: child.name, atWork: false })) : [];
-    const open = [...stands, ...own].filter(({ kind, atWork }) => kind === "unknown" && !atWork);
-    if (!stands.length && !open.length) return { text, stands: rest === text ? [] : this.standing(text).filter(({ kind }) => kind !== "over") };
+  private withAnswer(text: string, call = "", child?: Child): { text: string; stands: Standing[] } {
+    const { says = this.lines.get(call), rest } = parted(text);
+    const wanted = digest(rest);
+    const stands = this.standing([wanted], child);
+    if (rest !== text && !stands.some(({ kind, of }) => kind !== "over" || of.includes(wanted))) return { text, stands: this.standing([digest(text)], child) };
+    const open = stands.filter(({ kind, atWork }) => kind === "unknown" && !atWork);
     const kind = open.length && says !== undefined ? saidToBe(says) : undefined;
-    if (kind && says !== undefined) {
-      const isOpen = (id: string, { by, kind }: Stop): boolean => kind === "unknown" && open.some((one) => one.id === id && one.by === by);
-      for (const one of this.children.values()) {
-        if (!open.some(({ id }) => id === one.id)) continue;
-        one.stops = this.stopsNow(one).map((stop) => (isOpen(one.id, stop) ? { ...stop, kind } : stop));
-        if (!standsIn(one)) delete one.stop;
-        this.save(one);
-      }
-      const answer: Answer = { kind, said: says, of: open.map(({ id, by }) => ({ id, by })) };
-      this.write((pi) => pi.appendEntry(ANSWER, answer));
-      for (const one of stands) if (isOpen(one.id, one)) one.kind = kind;
+    if (!kind || says === undefined) return { text: rest, stands };
+    for (const one of open) {
+      one.kind = kind;
+      const known = this.children.get(one.id);
+      if (!known) continue;
+      known.stops = [...(known.stops ?? []).filter((stop) => stop.by !== one.by), bare(one)];
+      if (!standsIn(known)) delete known.stop;
+      this.save(known);
     }
-    return { text: rest, stands: stands.filter((one) => one.kind !== "over") };
-  }
-
-  private refuseBehindStop(child: Child): void {
-    const stops = this.stopsNow(child);
-    const one = holding(stops, child.pass ? undefined : familyOfRef(seatOf(child).model));
-    if (one) throw new Error(`Nothing was sent. The provider stopped the last request of ${child.name} (${inert(one.words)}), and a message would send it again. ${step(one, stops)}`);
+    const answer: Answer = { kind, said: says, of: open.map(({ id, by }) => ({ id, by })) };
+    this.write((pi) => pi.appendEntry(ANSWER, answer));
+    return { text: rest, stands };
   }
 
   launch(request: LaunchRequest): Launched {
@@ -591,12 +588,11 @@ export class Manager {
   resume(child: Child, message: string, against?: Child, asked: Partial<LaunchRequest> = {}): string[] {
     this.ready();
     const { text: brief, stands } = this.withAnswer(message, asked.call, child);
-    this.refuseBehindStop(child);
+    const on = seatOf(child);
+    refuse(stands, familyOfRef(on.model), child);
     if (!this.file(child)) throw new Error(`Nothing was sent. ${child.name} ended ahead of its first answer, so it has no session to go on in. Start a new subagent with the whole brief.`);
     if (against && against.state !== "done") throw new Error(`Nothing was sent. ${against.name} has no whole answer to hand on: it is ${against.state}.`);
     this.role(child.role);
-    const on = seatOf(child);
-    refuse(stands, familyOfRef(on.model));
     this.allowed(child, on.model);
     const { ctx } = this.live();
     const { usable, near } = this.models(ctx);
@@ -608,7 +604,7 @@ export class Manager {
     ];
     if (other.length) throw new Error(`Nothing was sent. ${child.name} goes on ${other.join(" and ")}, as it was started. Start a new subagent for anything else.`);
     const kept = Object.entries({ role: [asked.role, child.role], level: [asked.thinking ?? effort, child.effort], name: [asked.name?.trim(), child.name] }).filter(([, [wish, has]]) => wish && wish !== has);
-    child.waiting.push(against ? `${brief}\n\nThe answer of ${against.name}:\n${[inert(against.text ?? this.lastText(against)), receiptOf(against)].filter(Boolean).join("\n")}` : brief);
+    child.waiting.push(brief, ...(against ? [`The answer of ${against.name}:\n${[inert(against.text ?? this.lastText(against)), receiptOf(against)].filter(Boolean).join("\n")}`] : []));
     this.enqueue([child], asked.call, asked.label);
     return kept.length ? [`${child.name} keeps what it was started with: ${kept.map(([what, [, has]]) => `${what} ${has}`).join(", ")}.`] : [];
   }
@@ -623,19 +619,18 @@ export class Manager {
 
   /** Delivers a message by whatever way the child's state allows, and says which it was. */
   async send(child: Child, message: string, now: boolean, call?: string): Promise<{ became: Became; words: string }> {
-    const waits = child.state === "queued";
-    const { text, stands } = this.withAnswer(message, call, waits ? undefined : child);
-    refuse(stands, waits ? familyOfRef(seatOf(child).model) : undefined);
-    if (waits) {
-      this.allowed(child, seatOf(child).model);
+    const { text, stands } = this.withAnswer(message, call, child);
+    if (child.state === "queued") {
+      const on = seatOf(child).model;
+      refuse(stands, familyOfRef(on), child);
+      this.allowed(child, on);
       child.waiting.push(text);
       return { became: "brief", words: `${child.name} has not started yet. The message is added to its brief.` };
     }
     if (child.pass) {
-      this.refuseBehindStop(child);
       const onRead = (): void => {
         child.said = [...(child.said ?? []), digest(text)];
-        child.stops = withStops(child.stops, stands);
+        child.stops = withStops(child.stops, stands.filter(({ id }) => id !== child.id));
       };
       const became = now ? await child.pass.interrupt(text, onRead) : await child.pass.steer(text, onRead);
       if (became === "taken") return { became, words: `An extension of ${child.name}'s session took the message for itself, so its model does not get it.` };
@@ -644,7 +639,8 @@ export class Manager {
         return { became, words: now ? `${child.name} dropped its current step and has the message.` : `${child.name} reads the message at its next step.` };
       }
       await child.ended;
-      this.refuseBehindStop(child);
+      // The sender's line says nothing of an end that came behind it.
+      refuse(this.standing([], child), familyOfRef(seatOf(child).model), child);
       // Another message can have started the next pass by now.
       return this.send(child, text, now, call);
     }
@@ -828,7 +824,7 @@ export class Manager {
     const own = this.config.roles[role.name];
     const provider = ctx.model?.provider;
     const second = avoid.size === 0 && role.family === "other" && ctx.model ? new Set([familyOf(ctx.model)]) : avoid;
-    const stoppers = new Set(stands.map(({ by }) => by));
+    const stoppers = new Set(stands.filter(({ kind }) => kind === "filter").map(({ by }) => by));
     const outside = new Set([...second, ...stoppers]);
     // Only the user chooses a provider. Without his list, a model of another one's role file is looked for at the session's provider, whatever provider it names.
     const held = near && !role.ofUser;
@@ -860,7 +856,8 @@ export class Manager {
       const home = ctx.model as AnyModel | undefined;
       if (!model && (must || (home && stoppers.has(familyOf(home))))) {
         const none = `No model outside the family ${[...outside].join(", ")} is usable here.${near ? " For another provider than the session's, list its models in enabledModels." : ""}`;
-        throw stands[0] ? new StoppedBrief(stands[0], stands, `${none} Report the stop.`) : new Error(none);
+        const one = stands.find(({ kind }) => kind === "filter");
+        throw one ? new StoppedBrief(one, stands, `${none} Report the stop.`) : new Error(none);
       }
       if (stoppers.size) notes.push(`The provider ${[...stoppers].join(" and ")} stopped this same brief, so it runs at another one.`);
       if (!model) {
@@ -914,9 +911,12 @@ export class Manager {
     while (!this.pi) await new Promise<void>((resolve) => void this.owed.push(() => resolve()));
     if (!there) return `${child.name} has no model.`;
     const ref = `${there.provider}/${there.id}`;
-    const stops: Stop[] = [...(child.stops ?? []), ...(message === undefined ? [] : this.standing(message))];
-    const stop = holding(stops, familyOf(there));
-    if (stop) return `The provider stopped what ${child.name} would send to ${ref} (${inert(stop.words)}). ${step(stop, stops)}`;
+    const brief = message === undefined;
+    const stands = this.standing(brief ? textsOf(child) : [digest(message)], child);
+    // A child that has started is no second try beside another one at work on the same brief.
+    const stop = (brief ? holding : blocker)(stands, familyOf(there));
+    if (stop && brief && child.passes === 1) child.stop ??= stop.words;
+    if (stop) return `The provider stopped what ${child.name} would send to ${ref} (${inert(stop.words)}). ${!brief && stop.atWork ? busy(stop) : step(stop, stands)}`;
     try {
       if (this.allowed(child, ref).baseUrl === there.baseUrl) return undefined;
     } catch {
@@ -990,15 +990,15 @@ export class Manager {
     child.part = [this.sizeOf(child)];
     try {
       // Several messages go out as one text, so that counts beside each of them.
-      const texts = [...new Set([...messages, messages.join("\n\n")])];
+      const texts = [...new Set([...messages, messages.join("\n\n")].map(digest))];
       const on = seatOf(child);
       // While it stood in line, the provider can have stopped the same brief in another child.
-      const stands = texts.flatMap((text) => this.standing(text));
-      refuse(stands, familyOfRef(on.model));
+      const stands = this.standing(texts, child);
+      refuse(stands, familyOfRef(on.model), child);
       this.ready();
       this.allowed(child, on.model);
       const unanswered = child.stop === undefined ? [] : textsOf(child);
-      [child.brief, child.said] = child.passes === 1 ? [texts.map(digest), []] : [[], [...unanswered, ...texts.map(digest)]];
+      [child.brief, child.said] = child.passes === 1 ? [texts, []] : [[], [...unanswered, ...texts]];
       child.stops = withStops(child.stops, stands);
       this.save(child);
       fs.mkdirSync(child.dir, { recursive: true });

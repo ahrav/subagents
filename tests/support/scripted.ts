@@ -1,9 +1,9 @@
 // The provider `scripted` answers from a script inside the conversation. The last user or custom message that holds
 // `SCRIPT:<json>` sets the steps, and the count of assistant messages after it picks the step. Past the last step it says "DONE".
-// A step is { text?, tools?: [{ name, arguments }], delayMs?, until?, error?, times?, stop?, hang? }. `times` limits `error` to the first requests of the process.
-// `until` names a file that the answer waits for.
+// A step is { text?, tools?: [{ name, arguments }], delayMs?, until?, error?, raw?, at?, times?, stop?, hang? }. `times` limits `error` to the first requests of the
+// process, and `at` to models whose id has that text. `raw` is the typed reason beside `error`. `until` names a file that the answer waits for.
 // Each request is appended to SCRIPT_LOG, with what the conversation so far has of failed calls (`errors`), of calls without a result (`missing`) and of
-// lines on a child's extensions and process (`faults`). SCRIPT_LOG.nested has the failed calls that tools made. With SCRIPT_SECOND a provider `second` answers in the same way.
+// lines on a child's extensions and process (`faults`). One whose signal was aborted ahead of it never goes out and has `cut`. SCRIPT_LOG.nested has the failed calls that tools made. With SCRIPT_SECOND a provider `second` answers in the same way.
 import * as fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
@@ -56,8 +56,8 @@ export default function (pi: any) {
       const step = steps[index] ?? { text: "DONE" };
       const last = context.messages.at(-1);
       const system = context.messages.find((x: any) => x.role === "system");
-      if (process.env.SCRIPT_LOG && !options?.signal?.aborted) {
-        const entry = { at: Date.now(), pid: process.pid, depth: Number(process.env.PI_SUBAGENTS_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), ...troubles(context.messages), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
+      if (process.env.SCRIPT_LOG) {
+        const entry = { ...(options?.signal?.aborted ? { cut: true } : {}), at: Date.now(), pid: process.pid, depth: Number(process.env.PI_SUBAGENTS_DEPTH ?? 0), model: m.id, effort: options?.reasoning, last: textOf(last), ...troubles(context.messages), tools: (context.tools ?? system?.toolsAdded ?? []).map((t: any) => t.name) };
         fs.appendFileSync(process.env.SCRIPT_LOG, `${JSON.stringify(entry)}\n`);
       }
       const message: any = { role: "assistant", content: [], api: "scripted", provider: m.provider, model: m.id, usage: { ...zero(), input: 10, output: 5, totalTokens: 15, cost: { ...zero(), total: 0.01 } }, stopReason: "stop", timestamp: Date.now() };
@@ -69,7 +69,9 @@ export default function (pi: any) {
       const run = () => {
         if (options?.signal?.aborted) return fail("aborted");
         if (step.error && m.id.includes(step.at ?? "") && failures++ < (step.times ?? Infinity)) {
-          if (step.raw) message.rawStopReason = step.raw;
+          // pi's adapters set the field together with such a sentence.
+          const raw = step.raw ?? /^Provider (?:stopped with|finish_reason): (\w+)$/.exec(step.error)?.[1];
+          if (raw) message.rawStopReason = raw;
           return fail("error", step.error);
         }
         stream.push({ type: "start", partial: message });

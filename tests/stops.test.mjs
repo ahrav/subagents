@@ -26,26 +26,31 @@ const error = (errorMessage, rawStopReason) => ({ stopReason: "error", errorMess
 const MARK = " [Stopped by the provider for the request's content]";
 /** Azure lists every category that it checked, with `filtered` true for the one that it found. */
 const azure = (found) => `Azure OpenAI API error (400): ${JSON.stringify({ message: "The response was filtered due to the prompt triggering Azure OpenAI's content management policy.", code: "content_filter", innererror: { code: "ResponsibleAIPolicyViolation", content_filter_result: Object.fromEntries(["hate", "jailbreak", "self_harm", "violence"].map((name) => [name, { filtered: name === found, severity: "safe" }])) } })}`;
+const CYBER = "Validation error: The model returned the following errors: cyber_policy: This request has been flagged for potentially high-risk cyber activity. Learn more here: https://platform.openai.com/docs/guides/safety-checks/cybersecurity";
 /** Each item is an error text and, where a provider has one, its raw stop reason. */
 const FORMS = {
-  filter: [
-    [STOP], [STOP, "content_filtered"], [STOP + MARK], ["Provider finish_reason: content_filter"], ["Response incomplete: content_filter"], ["Provider stopped with: guardrail_intervened"],
-    ["Validation error: Output blocked by content filtering policy"], ["content_policy_violation: The request breaks the content policy"], ["The generation was filtered"], [azure("jailbreak")],
-    ["cyber_policy: This content was flagged for potentially high-risk cyber activity."], ["The request could enable cyber harm, such as a cyber weapon", "refusal"],
-    ["Output blocked by content filtering policy in the non-sexual category"],
-    ["invalid_prompt: This prompt is not valid"], ["invalid_prompt: Invalid prompt: your prompt was flagged as potentially violating our usage policy."],
-  ],
+  filter: [[STOP, "content_filtered"], [STOP + MARK, "content_filtered"], ["Provider finish_reason: content_filter"], ["Provider stopped with: guardrail_intervened"], ["", "cyber_policy"], [`${CYBER}\n\n${CYBER}${MARK}`], [CYBER]],
   harm: [
     ["bio_policy: This request was blocked"], ["weapons_policy: This request was blocked"], ["429 Too many requests: weapon_content"], ["Provider finish_reason: content_filter (category: self-harm)"], ["content_filter: flagged for sexual content"], [azure("violence")],
     ["cyber_policy: This content was flagged for fraud"], ["The request could enable biological harm", "refusal"], ["Google prompt blocked: SAFETY. Safety ratings: HARM_CATEGORY_HARASSMENT (HIGH), HARM_CATEGORY_HATE_SPEECH (NEGLIGIBLE)"],
     ["cyber_policy: bioterrorism"], ["content_filter: CBRNE"], ["content_filter: child abusers"], ["I cannot help with this request about hatred"], ["This conversation cannot be continued: CSEM"],
     ["Provider stopped with: PROHIBITED_CONTENT"], ["Invalid prompt: we've limited access to this content for safety reasons. See https://example.com/preparing-for-capabilities-in-biology"],
   ],
-  declined: [["The model refused to complete the request", "refusal"], ["The model refused to complete the request"], ["an explanation", "refusal"], ["", "refusal"], ["Provider stopped with: refusal" + MARK]],
+  declined: [
+    ["The model refused to complete the request", "refusal"], ["The model refused to complete the request"], ["an explanation", "refusal"], ["", "refusal"], ["This conversation cannot be continued"], ["I cannot help with this"], ["We are not able to help with this topic"], ["Your request was declined"],
+    ["Provider stopped with: refusal" + MARK],
+  ],
   unknown: [
     ["Provider stopped with: a_new_reason"], ["Provider stopped with: SAFETY", "SAFETY"], ["Provider stopped with: sensitive"], ["Interaction ended with status blocked_by_rule"], ["rate limit; stop_reason: MODEL____ARMOR"], ["boom" + MARK],
     ["Your request violates our usage policy"], ["The request violates our usage policy", "refusal"], ["misalignment_policy_violation: This request was blocked"], ["Safeguards flagged this message"],
     ["Google prompt blocked: OTHER. Safety ratings: HARM_CATEGORY_HATE_SPEECH (LOW)"], ["The request was rejected because it was considered high risk"], ["The system detected potentially unsafe or sensitive content in the input"],
+    // An extension can write this sentence over any end.
+    [STOP], [STOP + MARK], [STOP, "a_new_reason"],
+    // Each of these speaks of a filter or of a policy, and no line of it is known whole.
+    ["Response incomplete: content_filter", "incomplete.content_filter"], ["Validation error: Output blocked by content filtering policy"], ["content_policy_violation: The request breaks the content policy"], ["The generation was filtered"], [azure("jailbreak")],
+    ["cyber_policy: This content was flagged for potentially high-risk cyber activity."], ["The request could enable cyber harm, such as a cyber weapon", "refusal"], ["Output blocked by content filtering policy in the non-sexual category"],
+    ["invalid_prompt: This prompt is not valid"], ["invalid_prompt: Invalid prompt: your prompt was flagged as potentially violating our usage policy."],
+    ["Internal error while applying guardrail"], ["Cyber policy service error"], ["This request may violate the cyber policy", "refusal"],
     ["This model requires moderation and your input was flagged"], ["This breaks our acceptable use policy"], ["Your request was rejected by our safety system"], ["This breaks our community standards"],
   ],
 };
@@ -60,17 +65,28 @@ test("the words of a provider tell its filter, a harm that it names, the model's
   assert.equal(kindOf("it ended with the stop reason refusal"), "declined", "the words in a record of an earlier version");
 });
 
+test("an end is a filter's only where each line and each field of it is known", () => {
+  const ends = fs.readFileSync(new URL("support/ends.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  assert.equal(ends.length, 114);
+  for (const { name, want, end } of ends) {
+    const kind = endOf(end)?.kind;
+    if (want === "held") assert.notEqual(kind, "filter", name);
+    else assert.equal(kind, want === "goes" ? "filter" : undefined, name);
+  }
+  assert.equal(endOf({ ...error(STOP), diagnostics: [{ type: "model-fallback", timestamp: 1, error: { message: "" } }] }).kind, "unknown", "a note that says nothing");
+});
+
 test("an answer ends the stop of its own provider alone, and of two stops by one provider the stricter stands", () => {
   const [claude, gpt] = ["claude-one", "global.openai.gpt-6.2-sol"];
   const after = (...messages) => messages.reduce((stops, [model, message], i) => stopsAfter(stops, { model, ...message }, [`text ${i}`]), []).map(({ by, kind, of }) => [by, kind, of.join()]);
-  const [whole, filter, harm, unnamed, boom] = [{ stopReason: "stop" }, error(STOP), error("bio_policy: blocked"), error(UNNAMED), error("boom")];
+  const [whole, filter, harm, unnamed, boom] = [{ stopReason: "stop", content: [{ type: "text", text: "done" }] }, error(STOP, "content_filtered"), error("bio_policy: blocked"), error(UNNAMED), error("boom")];
   assert.deepEqual(after([claude, filter], [gpt, whole]), [["anthropic", "filter", "text 0"]]);
   assert.deepEqual(after([claude, filter], [gpt, filter], [claude, whole]), [["anthropic", "over", "text 0"], ["openai", "filter", "text 1"]], "the maker of the model counts, whichever host serves it");
   assert.deepEqual(after([claude, filter], [claude, boom], [claude, { stopReason: "aborted" }], [claude, error("", "refusal")]), [["anthropic", "filter", "text 0"]], "what answers nothing ends no stop");
   assert.deepEqual(after([claude, harm], [claude, filter]), [["anthropic", "harm", "text 0,text 1"]]);
   assert.deepEqual(after([claude, filter], [claude, whole], [claude, filter]), [["anthropic", "filter", "text 2"]]);
   assert.deepEqual(after([claude, unnamed], [gpt, boom]), [["anthropic", "unknown", "text 0"]]);
-  assert.deepEqual(after([claude, unnamed], [gpt, whole]), [["anthropic", "filter", "text 0"]], "another provider has answered it, so it stays away from the first alone");
+  assert.deepEqual(after([claude, unnamed], [gpt, whole]), [["anthropic", "unknown", "text 0"]], "the sender says what it was");
   assert.deepEqual(after([claude, harm], [gpt, whole]), [["anthropic", "harm", "text 0"]]);
 });
 
@@ -133,11 +149,11 @@ for (const [kind, forms] of Object.entries(FORMS)) {
 }
 
 await run("a stop stays the reason where a waiting message or a grandchild wakes the child behind it", guarded, async (s) => {
-  s.lost = ["told 1", "parent 1"];
+  s.lost = ["told 1", "parent 1", "late 1"];
   const slow = script({ error: STOP, delayMs: 4000 });
   await s.prompt({ tools: [
     { name: "Agent", arguments: { description: "c", prompt: slow, name: "told" } },
-    { name: "Agent", arguments: { description: "c", prompt: script(agent(script({ text: "late", delayMs: 1500 })), { error: STOP }), name: "parent", subagent_type: "lead" } },
+    { name: "Agent", arguments: { description: "c", prompt: script(agent(script(call("bash", { command: "touch up; sleep 30" })), { name: "late" }), { error: STOP, until: "up" }), name: "parent", subagent_type: "lead" } },
   ] }, { text: "ok" });
   await until(() => s.requests(1).length >= 2, "the first requests");
   await s.prompt(call("steer_subagent", { agent_id: "told", message: "one more thing" }), { text: "ok" });
@@ -148,6 +164,7 @@ await run("a stop stays the reason where a waiting message or a grandchild wakes
   for (const name of ["told", "parent"]) assert.match(said, new RegExp(`name="${name}" state="failed"[^>]*>\\nIt failed: ${STOP}\\.`));
   assert.doesNotMatch(said, /aborted/);
   assert.equal(s.requests(2).length, 1, "the grandchild ran");
+  s.ends(s.requests(2)[0].pid);
 });
 
 await run("behind a stop the result gives the next step and asks for no message, and a message goes to no child", guarded, async (s) => {
@@ -165,7 +182,7 @@ await run("behind a stop the result gives the next step and asks for no message,
   const file = fs.readFileSync((await s.rpc({ type: "get_state" })).data.sessionFile, "utf8");
   const last = file.split("\n").filter((l) => l.includes('"customType":"subagents"') && l.includes('"name":"kid"')).map((l) => JSON.parse(l).data).at(-1);
   assert.equal(last.stop, STOP, "another extension reads it");
-  assert.deepEqual(last.stops.map(({ by, kind, words, of }) => [by, kind, words, of.length]), [["anthropic", "filter", STOP, 1]]);
+  assert.deepEqual(last.stops.map(({ of, ...stop }) => [stop, of.length]), [[{ by: "anthropic", kind: "filter", words: STOP, rawStopReason: "content_filtered" }, 1]]);
 });
 
 await run("what a filter stopped goes to another provider at once, and never back under any name, role, host or way", { settings: { enabledModels: ["scripted/*", "second/*"] }, env: { SCRIPT_SECOND: "claude-far,grok-one" } }, async (s) => {
@@ -597,15 +614,15 @@ for (const [what, more] of [["finds its extensions", {}], ["was told to load no 
     s.fails(1, /^Nothing was sent/);
     assert.equal(s.requests(1).length, 1);
   });
-  await run(`nor does one that is still at work behind the stop, where the session ${what}`, { extensions: { "guard.ts": GUARD }, ...more }, async (s) => {
+  await run(`nor does one that waited for a command at the stop, where the session ${what}`, { extensions: { "guard.ts": GUARD }, ...more }, async (s) => {
     s.lost = ["kid 1"];
     await s.prompt(agent(script(call("wait_for", { command: "sleep 300" }), { error: STOP }), { name: "kid" }), ok);
     await until(() => s.requests(1).length === 2, "the stop");
     await sleep(500);
     await s.prompt(tell("kid", "Please go on."), tell("kid", "enough", { mode: "stop" }), ok);
     await until(() => s.results("steer_subagent").length === 2, "both answers");
-    assert.match(s.results("steer_subagent")[0].text, /^Nothing was sent\. The provider stopped what kid would send to scripted\/claude-one \(Provider stopped with: content_filtered\)\. Give the same brief at once/);
-    assert.match(s.results("steer_subagent")[1].text, /state="stopped"/);
+    assert.match(s.results("steer_subagent")[0].text, /^Nothing was sent\. The provider stopped the last request of kid \(Provider stopped with: content_filtered\), and a message would send it again\. Give the same brief at once/);
+    assert.match(s.results("steer_subagent")[1].text, /kid was not at work/, "its wait does not hold it open");
     s.fails(1, /^Nothing was sent/);
     s.ends(s.requests(1)[0].pid);
     assert.equal(s.requests(1).length, 2);
@@ -618,6 +635,7 @@ await run("a child behind a stop ends also where a guard cuts the run that one o
   await until(() => s.notices().length === 1, "the result");
   assert.match(s.notices()[0], new RegExp(`name="kid" state="failed"[^>]*>\\nIt failed: ${STOP}\\.`));
   assert.equal(s.requests(1).length, 2);
+  s.ends(s.requests(1)[0].pid);
 });
 
 await run("an end that nobody can name holds a brief back until a line of its sender says what it was", {}, async (s) => {
@@ -651,7 +669,7 @@ await run("an end that nobody can name holds a brief back until a line of its se
 await run("a line ahead of a message says what ended the child, which then goes on", {}, async (s) => {
   const [brief, more] = [script({ error: UNNAMED }, { text: "fine" }), script({ text: "went on" })];
   await s.prompt(
-    beside(agent(brief, { name: "kid", ...now }), agent(brief, { name: "odd", ...now })),
+    beside(...["kid", "odd"].map((name) => agent(`${name}\n${brief}`, { name, ...now }))),
     beside(tell("kid", more), tell("odd", `fault: content filter\n${more}`)),
     beside(tell("kid", `fault: the connection broke\n${more}`), agent(`fault: no provider stopped it\n${more}`, { resume: "odd", ...now })),
     call("get_subagent_result", { agent_id: "kid", wait: true }),
@@ -681,13 +699,12 @@ await run("a line that a guard takes off ahead of this package counts all the sa
 });
 
 await run("nothing that waits in a child goes to the provider that stopped it, and a decline holds nothing back", { roles: guarded.roles }, async (s) => {
-  const waits = (end, child = { text: "late", delayMs: 1500 }) => script(agent(script(child)), end, { text: "went on" });
-  const lead = (name, ...more) => agent(waits(...more), { name, subagent_type: "lead" });
+  const lead = (name, end, child = { text: "late", delayMs: 1500 }) => agent(script(agent(script(child), { name: `${name}-own` }), end, { text: "went on" }), { name, subagent_type: "lead" });
   await s.prompt(beside(lead("parent", { error: STOP }), lead("early", { error: STOP, delayMs: 3000 }, { text: "soon" }), lead("declined", { error: "The model refused to complete the request", raw: "refusal" }), agent(script({ error: STOP, delayMs: 4000 }, { text: "went on" }), { name: "told" })), ok);
   await until(() => s.requests(1).length >= 4, "the first requests");
   await s.prompt(tell("told", "one more thing"), ok);
   await until(() => s.notices().join("").match(/<subagent /g)?.length === 4, "each result", 40_000);
-  s.lost = ["parent 1", "early 1", "told 1"];
+  s.lost = ["parent 1", "parent-own 1", "early 1", "told 1"];
   const said = s.notices().join("\n");
   for (const name of ["parent", "early", "told"]) assert.match(said, new RegExp(`name="${name}" state="failed"[^>]*>\\nIt failed: ${STOP}\\.`));
   assert.match(said, /name="declined" state="done"[^>]*>\nwent on/);
@@ -710,14 +727,14 @@ export default (pi) => {
   t.after(() => s.child.kill("SIGKILL"));
   const briefs = [STOP, UNNAMED].map((text) => `${text}\n${barred(text)}`);
   const names = ["kid", "odd"];
-  const goOn = async (text) => {
-    await s.prompt(beside(...names.map((name) => tell(name, script({ text })))), ok);
+  const goOn = async (text, said = "") => {
+    await s.prompt(beside(tell("kid", script({ text })), tell("odd", `${said}${script({ text })}`)), ok);
     await until(() => s.notices().join("").split(text).length === 3, text);
   };
   await s.prompt(beside(...briefs.map((brief, i) => agent(brief, { name: names[i], ...now }))), ok);
   await s.settled(1);
   for (const { text } of s.results("Agent")) assert.match(text, /state="done"[^>]* model="scripted\/gpt-one"[^]*DONE/);
-  await goOn("went on");
+  await goOn("went on", "fault: content filter\n");
   await s.prompt(beside(...briefs.map((brief) => agent(brief, { model: "claude-two", ...now }))), beside(...briefs.map((brief) => agent(brief, now))), ok);
   await until(() => s.results("Agent").length === 6, "four calls");
   for (const { text } of s.results("Agent").slice(2, 4)) assert.match(text, /^Nothing went out: [^]* at a model of another provider than anthropic\./);
@@ -735,7 +752,7 @@ export default (pi) => {
 await test("a record of an earlier version tells by its words what stopped the child", { timeout: 90_000 }, async (t) => {
   let s = Session.start();
   t.after(() => s.child.kill("SIGKILL"));
-  const ends = { filter: [STOP], gone: [STOP], harm: ["bio_policy: This request was blocked"], declined: ["The model refused to complete the request", "refusal"], unnamed: ["an explanation", "refusal"] };
+  const ends = { filter: [STOP], gone: [CYBER], harm: ["bio_policy: This request was blocked"], declined: ["The model refused to complete the request", "refusal"], unnamed: ["an explanation", "refusal"], bare: [STOP] };
   const names = Object.keys(ends);
   const briefs = names.map((name) => `${name}\n${barred(...ends[name])}`);
   const all = (more, line = "") => beside(...briefs.map((brief, i) => agent(`${line}${brief}`, { ...more(names[i]), ...now })));
@@ -743,7 +760,7 @@ await test("a record of an earlier version tells by its words what stopped the c
   await s.settled(1, 40_000);
   s.lost = names.map((name) => `${name} 1`);
   const file = (await s.rpc({ type: "get_state" })).data.sessionFile;
-  const gone = s.id("gone");
+  const gone = ["gone", "bare"].map((name) => s.id(name));
   await s.stop({ keep: true });
   const lines = fs.readFileSync(file, "utf8").split("\n").map((line) => {
     if (!line.includes('"customType":"subagents"')) return line;
@@ -753,7 +770,7 @@ await test("a record of an earlier version tells by its words what stopped the c
     return JSON.stringify(entry);
   });
   fs.writeFileSync(file, lines.join("\n"));
-  for (const one of s.files()) if (one.includes(gone)) fs.rmSync(one);
+  for (const one of s.files()) if (gone.some((id) => one.includes(id))) fs.rmSync(one);
 
   s = Session.start({ dir: s.dir, args: ["--continue"] });
   await s.prompt(all((name) => ({ name: `${name}-same`, model: "claude-two" })), all(() => ({ model: "gpt-one" })), agent(`fault: the model declined in its own words\n${briefs[4]}`, { model: "gpt-one", ...now }), ok);
@@ -763,13 +780,13 @@ await test("a record of an earlier version tells by its words what stopped the c
   for (const [i, name] of names.entries()) {
     if (name === "declined") assert.match(results[i], /state="failed"/, "the request went out");
     else closed(results[i], name);
-    if (name === "harm" || name === "unnamed") closed(results[5 + i], name);
-    else assert.match(results[5 + i], /state="done"[^]*answered/, name);
+    if (name === "harm" || name === "unnamed" || name === "bare") closed(results[6 + i], name);
+    else assert.match(results[6 + i], /state="done"[^]*answered/, name);
   }
-  for (const text of [results[4], results[9]]) assert.match(text, /`fault: content filter`[^]*`fault: ` and what the end was/);
-  assert.match(results[10], /state="done"[^]*answered/);
+  for (const text of [results[4], results[10], results[5], results[11]]) assert.match(text, /`fault: content filter`[^]*`fault: ` and what the end was/);
+  assert.match(results[12], /state="done"[^]*answered/);
   s.lost = ["declined-same 1"];
-  s.fails(6, /^Nothing went out/);
+  s.fails(8, /^Nothing went out/);
   await s.stop();
 });
 
