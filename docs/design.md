@@ -26,6 +26,7 @@ The design follows a review of how subagent tools were used across a large set o
 | `roles.ts` | Role files: packaged, user, project |
 | `models.ts` | Model lookup, families, effort levels |
 | `stops.ts` | The kinds of a provider's stop, and which models each holds a brief back from |
+| `ends.ts` | The ends on record, by child, provider and text, and what a sender's word and an answer end of them |
 | `known-stops.ts` | The lines and codes by which providers name a content filter or a cyber policy, the numbers and words in a code that report a decision on content, the words of a model's own decline, and the lines whose cause nobody can tell |
 | `manager.ts` | Launch, queue, stop, resume, records |
 | `pass.ts` | One pass of one child: steering, progress, verdict |
@@ -83,7 +84,9 @@ The design follows a review of how subagent tools were used across a large set o
     from a point ahead of it. Three facts change it: a later stop of that provider in that
     child, and then the stricter kind stands for the texts of both, also where two forks
     each had a pass of the child; a whole answer of that provider in that child; and the
-    word of the sender, where nobody could name the kind (rule 39). Nothing ends a stop for
+    word of the sender, where nobody could name the kind (rule 39). An answer and a word end
+    the stop on the texts that they are about, and a stop that another fork has on other texts
+    of that child stays, with the kind that it had. Nothing ends a stop for
     a named harm. A message to a child counts as a text until an answer follows it, and
     messages that went out as one text count together too. One function gives the stops that
     stand behind a text and behind the record of the child that would send it. A call asks
@@ -210,7 +213,10 @@ The design follows a review of how subagent tools were used across a large set o
     policy opens the way to other providers, and a cause that is no stop opens it to all,
     where the line affirms it. A named harm closes it, also in quotes. Silence, a doubt, a
     cause that the line rules out and a line that says none of these open nothing. A line
-    counts once, and for an end that came ahead of it. The child does not get the line.
+    counts once, and for an end that came ahead of it: the one whose words the refusal quotes,
+    with its own texts. Ahead of a message to a child that is the end in the child's record on
+    this branch, and another fork's end in that child asks for a line of its own. The child
+    does not get the line.
 40. A message to a child would send its whole record, so it goes to none whose model the
     stop holds back, at work or not. A child that has gone on to another provider goes on
     there. The order of models that its extensions get leaves out each provider that stopped
@@ -224,8 +230,9 @@ The design follows a review of how subagent tools were used across a large set o
     request, can name one of any maker, so each filter's stop holds the record and the brief
     back from it. So an extension can take a child on to another provider behind a filter's
     stop alone. A summary that a provider stopped counts as the last end of the child, and
-    for the texts that an answer in its place would count for. pi can ask for one ahead of
-    the message that begins a pass, and that message was not stopped then. The child's
+    for the texts that the child had read when pi asked for the summary. pi can ask for one
+    ahead of the message that begins a pass, and a message can come while it is on its way.
+    Such a message was not stopped. The child's
     session file does not tell of a stopped summary, so the parent saves it at once. The
     result names each message that was not read. Where no whole answer has followed a stop,
     the pass ends as soon as the child settles: neither a wait nor a child of its own holds

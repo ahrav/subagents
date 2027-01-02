@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import subagents from "../src/index.ts";
-import { agent, run, script, Session, sleep, until } from "./support/session.mjs";
+import { agent, call, run, script, Session, sleep, until } from "./support/session.mjs";
 
 const STOP = "Provider stopped with: content_filtered";
 const FILTER = "Provider finish_reason: content_filter";
@@ -85,6 +85,32 @@ await run("a child that goes on begins with the stops that its parent has on rec
   await s.settled(1, 30_000);
   s.lost = ["kid 1", "kid 2"];
   assert.deepEqual(s.requests(1).map((r) => r.model), ["claude-one"]);
+});
+
+await run("a message that came while a summary was on its way is not held by the stop of that summary, and the brief is", { settings }, async (s) => {
+  const brief = `a brief\n${script({ ...full, ...call("bash", { command: "until [ -e tool ]; do sleep 0.05; done" }), summary: { error: "Output blocked by content filtering policy", until: "go" } }, { text: "through" })}\n${filler}`;
+  const [late, early] = [script({ text: "answered late" }), script({ text: "answered early" })];
+  await s.prompt(agent(brief, { name: "kid" }), ok);
+  await until(() => s.requests(1).length === 1, "the request of the brief");
+  await s.prompt(call("steer_subagent", { agent_id: "kid", message: early }), ok);
+  await until(() => s.results("steer_subagent").length === 1, "the message ahead of the summary");
+  fs.writeFileSync(path.join(s.cwd, "tool"), "");
+  await until(() => s.requests(1).some((r) => r.summary), "the summary");
+  await s.prompt(call("steer_subagent", { agent_id: "kid", message: late }), ok);
+  await until(() => s.results("steer_subagent").length === 2, "the message");
+  fs.writeFileSync(path.join(s.cwd, "go"), "");
+  await until(() => s.notices().join("").includes('name="kid"'), "the end of the child");
+  s.lost = ["kid 1"];
+  for (const { text } of s.results("steer_subagent")) assert.match(text, /reads the message at its next step/);
+  assert.match(s.notices().join(""), /name="kid" state="failed"[^]*the provider stopped a summary of its session[^]*2 message\(s\) to it were not read/);
+  await s.prompt(beside(agent(late, { name: "fresh", ...now }), agent(brief, { model: "gpt-one", ...now }), agent(early, now)), ok);
+  await until(() => s.results("Agent").length === 4, "the calls behind it", 30_000);
+  const last = s.results("Agent").slice(1).map((r) => r.text);
+  assert.ok(last.some((text) => /name="fresh" state="done"[^]*answered late/.test(text)), last.join("\n"));
+  assert.equal(last.filter((text) => /^Nothing went out: the provider stopped this same brief in "kid" /.test(text)).length, 1, "the brief stays held");
+  assert.ok(last.some((text) => /state="done"[^]*answered early/.test(text)), last.join("\n"));
+  assert.equal(s.requests(1).filter((r) => r.last === late || r.last === early).length, 2);
+  s.fails(1, /^Nothing went out/);
 });
 
 const ROUTER = `export default (pi) => pi.registerVirtualModel({

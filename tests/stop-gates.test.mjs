@@ -448,6 +448,50 @@ await test("what a provider stopped in a child holds behind a later record of it
   await s.stop();
 });
 
+await test("the sender's word on one end of a child leaves the end of another fork of it held", { timeout: 90_000 }, async (t) => {
+  let s = Session.start();
+  t.after(() => s.child.kill("SIGKILL"));
+  const briefs = ["one", "two", "three"].map((word) => `${word}\n${script({ text: `answered ${word}` })}`);
+  await s.prompt(agent(script({ text: "fine" }), { name: "kid", ...now }), ok);
+  await s.settled(1, 30_000);
+  const file = (await s.rpc({ type: "get_state" })).data.sessionFile;
+  await s.stop({ keep: true });
+  // Three forks go on from one record of the child, and each has its own brief stopped in it. The last one is that of this session.
+  const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+  const kid = lines.findLast((r) => r.customType === "subagents");
+  const kinds = [["unknown", "the first reason"], ["filter", STOP], ["unknown", "the third reason"]];
+  const records = kinds.map(([kind, words], i) => ({ ...kid, id: `0badc0d${i}`, parentId: i ? `0badc0d${i - 1}` : lines.at(-1).id, data: { ...kid.data, state: "failed", stop: words, stops: [{ by: "anthropic", kind, words, of: [createHash("sha256").update(briefs[i]).digest("hex")] }] } }));
+  fs.appendFileSync(file, records.map((r) => `${JSON.stringify(r)}\n`).join(""));
+  s = Session.start({ dir: s.dir, args: ["--continue"] });
+  const gpt = { model: "gpt-one", ...now };
+  const [one, two, three] = briefs;
+  const went = script({ text: "went on" });
+  await s.prompt(
+    beside(...briefs.map((brief) => agent(brief, gpt))),
+    agent(`fault: the connection broke\n${one}`, gpt),
+    beside(agent(two, gpt), agent(three, gpt)),
+    tell("kid", `fault: a timeout\n${went}`),
+    beside(agent(two, { model: "claude-two", ...now }), agent(two, gpt), agent(three, gpt)),
+    ok,
+  );
+  await s.settled(1, 60_000);
+  const results = s.results("Agent").map((r) => r.text);
+  const held = (text, words) => assert.match(text, new RegExp(`^Nothing went out: the provider stopped this same brief in "kid" \\(${words}\\)`));
+  for (const text of results.slice(0, 3)) assert.match(text, /^Nothing went out: [^]*`fault: content filter`/, "each stop is on record, and the stricter kind counts for all");
+  assert.match(results[3], /state="done"[^]*answered one/);
+  for (const text of results.slice(4, 6)) held(text, "the third reason");
+  assert.match(s.results("steer_subagent")[0].text, /^Nothing was sent\. The provider stopped the last request of kid \(Provider stopped with: content_filtered\)/, "the word was about the end of this session's own record");
+  const last = results.slice(6);
+  assert.equal(last.filter((text) => /^Nothing went out: [^]* at a model of another provider than anthropic\./.test(text)).length, 1, "a filter stays one");
+  for (const word of ["two", "three"]) assert.ok(last.some((text) => new RegExp(`state="done"[^]*answered ${word}`).test(text)), word);
+  assert.deepEqual(s.requests(1).slice(1).map((r) => r.model), ["gpt-one", "gpt-one", "gpt-one"]);
+  s.fails(6, /^Nothing went out/);
+  s.fails(1, /^Nothing was sent/);
+  const answers = fs.readFileSync(file, "utf8").split("\n").filter((line) => line.includes('"customType":"subagents-answer"')).map((line) => JSON.parse(line).data);
+  assert.deepEqual(answers.map(({ of }) => of.map((each) => each.of.length)), [[1], [1]], "each word names the texts of its end");
+  await s.stop();
+});
+
 await test("a session reads the stops of one above it that holds more records than a call takes arguments", { timeout: 90_000 }, async (t) => {
   let s = Session.start();
   t.after(() => s.child.kill("SIGKILL"));

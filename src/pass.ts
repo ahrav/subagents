@@ -167,6 +167,7 @@ export class Pass {
   private readonly onEnd: (outcome: Outcome) => void;
   private readonly onAnswer: (message: Ended, through: boolean, sent?: boolean) => void;
   private readonly onLong: () => void;
+  private readonly onSummary: (unread: readonly string[]) => void;
   private readonly refuses: Launch["refuses"];
   private readonly passOn: Launch["passOn"];
   private readonly watch: NodeJS.Timeout;
@@ -187,14 +188,18 @@ export class Pass {
   private threw = { times: 0, first: "" };
   /** Whether pi has taken the brief and the model has not read it so far. The next message that the model reads is then the brief, and none of the later ones. */
   private briefWaits = false;
+  /** The messages that pi has taken and whose text is not in the child's record so far, in their order, and how many of them it read ahead of pi's word. */
+  private readonly queue: string[] = [];
+  private early = 0;
   /** The messages that the record got since the last answer. */
   private fresh = 0;
   /** The tool calls at work, by id. */
   private readonly commands = new Map<string, Command>();
 
-  /** `onLong` runs when a command begins to count as long, and when such a one has ended. */
-  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: (message: Ended, through: boolean, sent?: boolean) => void = () => {}, onLong: () => void = () => {}) {
+  /** `onLong` runs when a command begins to count as long, and when such a one has ended. `onSummary` runs when pi begins a summary, with the messages that the child has not read. */
+  constructor(launch: Launch, prompt: string, onChange: () => void, onEnd: (outcome: Outcome) => void, onAnswer: (message: Ended, through: boolean, sent?: boolean) => void = () => {}, onLong: () => void = () => {}, onSummary: (unread: readonly string[]) => void = () => {}) {
     this.onAnswer = onAnswer;
+    this.onSummary = onSummary;
     this.onLong = onLong;
     this.onChange = onChange;
     this.onEnd = onEnd;
@@ -277,7 +282,12 @@ export class Pass {
     this.progress.unread += 1;
     this.onChange();
     try {
-      if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" }, onRead)) !== "handled") return "read";
+      const taken = (): void => {
+        if (this.early > 0) this.early -= 1;
+        else this.queue.push(message);
+        onRead();
+      };
+      if ((await this.submit({ type: "prompt", message, streamingBehavior: "steer" }, taken)) !== "handled") return "read";
       this.progress.unread -= 1;
       return "taken";
     } catch {
@@ -382,6 +392,7 @@ export class Pass {
         } else if (this.progress.phase !== "starting" && this.progress.unread > 0 && !this.outcome) {
           this.progress.unread -= 1;
           this.fresh += 1;
+          this.dequeue(textOf(record.message as AssistantMessage));
         }
         break;
       }
@@ -418,6 +429,7 @@ export class Pass {
         }, () => {});
         break;
       case "compaction_start":
+        this.onSummary(this.queue);
         this.enter("model");
         break;
       case "compaction_end": {
@@ -439,6 +451,13 @@ export class Pass {
         break;
     }
     this.onChange();
+  }
+
+  /** Takes a message that the child has read from the queue. An extension of the child can have changed its text, and then the oldest one is it. */
+  private dequeue(text: string): void {
+    const at = this.queue.findIndex((message) => message.trim() === text);
+    if (this.queue.length) this.queue.splice(Math.max(at, 0), 1);
+    else this.early += 1;
   }
 
   private enter(phase: Progress["phase"]): void {
