@@ -821,7 +821,8 @@ export class Manager {
   }
 
   /**
-   * Picks a model and a level. A model named in the call wins over every other wish; without one, the first usable model outside `avoid` is taken.
+   * Picks a model and a level. A model named in the call wins over every other wish, and one inside `avoid`, the families of a named author, is an error.
+   * Without one, the first usable model outside `avoid` is taken.
    * `must` or a named author makes a missing second family an error. A role that only prefers another family falls back to the session's model.
    */
   private choose(request: LaunchRequest, role: Role, ctx: ExtensionContext, stands: readonly Standing[], avoid: ReadonlySet<string>, must = avoid.size > 0): Choice {
@@ -848,7 +849,7 @@ export class Manager {
       suffix = asked.effort;
       by = asked.text;
       refuse(stands, makerFor(model, stands));
-      if (avoid.has(familyOf(model))) notes.push(`It runs on the author's own family, ${familyOf(model)}, as asked.`);
+      if (avoid.has(familyOf(model))) throw new Error(`No subagent was started. ${refOf(model)} is of the family ${familyOf(model)}, and so is the author "${inert(request.against ?? "")}", so this would be no check by a second family. Name a model of another family, or name none and Agent takes one.`);
     } else {
       const names = [...(own?.model ? [own.model] : []), ...role.models, ...this.config.models];
       const mine = own?.model ? firstModel(usable, [own.model], provider, outside, near) : undefined;
