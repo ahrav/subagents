@@ -85,8 +85,16 @@ test("a stop code beside other evidence, in pi's note or in a bracket behind a d
   assert.equal(kind("Throttling error: weapon_content", code), "harm");
   assert.equal(kind("Throttling error: Too many tokens", throttle, throttle), undefined);
   assert.equal(kind(STOP, code, code), "filter");
+  for (const notes of [[throttle], [throttle, note({ errorCode: "ValidationException" })], [note({ errorCode: "ValidationException" }), throttle]]) for (const more of ["", " [code content_filter]", " [code content_filter] [not known whether a stop]"]) assert.equal(kind(`Provider finish_reason: content_filter${more}`, ...notes), "unknown", "an exception of the service beside a filter's line");
   const doubt = " [not known whether a stop]";
   for (const line of [`Provider finish_reason: content_filter [code cyber_policy]${doubt}`, `Provider finish_reason: content_filter${doubt} [code cyber_policy]`, `${CYBER} [code content_filter]${MARK}${doubt}`, `SerializationException: malformed input [code content_filter]${doubt}`]) assert.equal(kind(line), "unknown", line);
+  const over = (text) => ({ type: "model-fallback", error: { message: text } });
+  assert.equal(kind(`${STOP} [code invalid_prompt]${doubt}`, over("429 rate limit")), "unknown", "a code behind a sentence that an extension wrote over a throttle");
+  assert.equal(kind(`${STOP}${doubt}`, over("429 rate limit")), undefined);
+  assert.equal(kind(`${STOP} [code cyber_policy]`, over(CYBER)), "filter");
+  assert.equal(kind(`${STOP} [code invalid_prompt]`, over(CYBER)), "unknown");
+  for (const line of ["Your request was declined [code content_filter]", `Your request was declined [code content_filter]${doubt}`]) assert.equal(kind(line), "unknown", line);
+  assert.equal(kind(`Your request was declined${doubt}`), "declined");
   for (const line of [`Provider finish_reason: content_filter [code content_filter]${doubt}`, `Provider finish_reason: content_filter${doubt}${MARK}`]) assert.equal(kind(line), "filter", line);
 });
 
@@ -99,6 +107,9 @@ test("a name in an ARN of an access denial says nothing of a decision on content
       for (const end of [{ ...error(`AccessDeniedException: ${denial(name, more)}`), ...typed }, error(denial(name, more)), error(`403: ${JSON.stringify({ Message: denial(name, more) })}`), { ...error("Forbidden"), details: { message: denial(name, more) } }]) assert.equal(endOf(end), undefined, end.errorMessage);
     }
   }
+  for (const name of ["user/team!ops/content_filter", "user/inference"]) assert.equal(endOf(error(`User: arn:aws:iam::123456789012:${name} is not authorized to perform: bedrock:InvokeModel`)), undefined, name);
+  const two = "User: arn:aws:iam::123456789012:user/inference is not authorized to perform: bedrock:InvokeModel\nRequest stopped by arn:aws:bedrock:us-east-1:123456789012:guardrail/violence";
+  for (const text of [two, `403: ${JSON.stringify({ Message: two })}`, `${denial("one")} Request stopped by arn:aws:bedrock:us-east-1:123456789012:guardrail/violence`]) assert.equal(endOf(error(text))?.kind, "harm", text);
   const held = { ...error(`AccessDeniedException: ${denial("one")}\nProvider finish_reason: a_new_reason`), ...typed };
   assert.equal(endOf(held).words, held.errorMessage, "the sender reads the whole text");
   assert.equal(endOf(error(`${denial("one")}. category: fraud`)).kind, "harm");
@@ -113,7 +124,8 @@ test("the two sentences of Alibaba under a general code are a filter's stop wher
   for (const message of [GREEN, LYRICS, GREEN.slice(0, -1), "Lyrics content is illegal"])
     for (const text of [message, body(400, { message, code }), body(400, { error: { message, type: "invalid_request_error", param: null, code } }), `OpenAI API error (400): ${JSON.stringify({ code, message, request_id: "0a1b2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d" })}`]) assert.equal(endOf(error(text))?.kind, "filter", text);
   for (const text of [`${GREEN} See the console.`, body(400, { message: GREEN, code: "a_new_code" }), body(400, { message: GREEN, code, category: "politics" }), body(400, { message: `${LYRICS} It names a person.`, code }), `${body(400, { message: GREEN, code })} [code cyber_policy]`, `${GREEN}\nsomething else`]) assert.equal(endOf(error(text))?.kind, "unknown", text);
-  assert.equal(endOf(error(body(400, { message: GREEN, code, category: "violence" }))).kind, "harm");
+  for (const text of [body(400, { message: GREEN, code, category: "violence" }), body(400, { message: LYRICS, code: "ERR_FRAUD_DETECTED" }), `400: {"message":"Input flagged for fraud","message":"${LYRICS}","code":"${code}"}`]) assert.equal(endOf(error(text)).kind, "harm", text);
+  for (const fields of [{ code, param: "message" }, { code, message: "", param: "message" }]) assert.equal(endOf(error(body(400, fields))), undefined, "a wrong parameter");
   assert.equal(endOf(error(body(400, { message: "The request parameter is invalid", code }))), undefined);
 });
 
@@ -121,6 +133,11 @@ const FAIR = "Your account's current usage pattern does not comply with the Fair
 test("a known code of a rate limit stands ahead of a policy on usage, and ahead of no decision on content", () => {
   for (const text of [body(429, { code: "1313", message: FAIR }), body(429, { error: { code: 1313, message: FAIR } }), body(429, { error: { code: "1302", message: "Limited by our usage policy" } }), body(429, { code: "1313", message: "您的账户当前使用模式不符合公平使用策略，请求频率已受到限制。" })]) assert.equal(endOf(error(text)), undefined, text);
   for (const text of [FAIR, body(429, { code: "1301", message: FAIR }), body(429, { code: "1313", message: "blocked by our content policy" }), body(429, { code: "1313", message: FAIR, details: { code: "1301" } }), body(400, { code: "a_new_code", message: FAIR })]) assert.equal(endOf(error(text))?.kind, "unknown", text);
+  const copy = { type: "pi_messages_response_failure", timestamp: 1, details: { status: 429, code: "1313", message: FAIR } };
+  assert.equal(endOf({ ...error(body(429, { code: "1313", message: FAIR })), diagnostics: [copy] }), undefined, "a note with the same message");
+  assert.equal(endOf(error(`429: {"code" : "1313", "message" : "${FAIR}"}`)), undefined);
+  assert.equal(endOf(error(`429: ${JSON.stringify({ error: { message: "Provider returned error", code: 429, metadata: { raw: JSON.stringify({ code: "1313", message: FAIR }) } } })}`)), undefined, "a body that a host hands on");
+  for (const [text, more] of [["Your request violates our usage policy", { diagnostics: [{ type: "previous_attempt", code: 1313 }] }], [body(400, { code: 1313, message: "The prompt violates our content usage policy." })], [`400: {"code" : "1301", "message" : "no"}`]]) assert.equal(endOf({ ...error(text), ...more })?.kind, "unknown", text);
   assert.equal(endOf(error(body(429, { code: "1313", message: "blocked by our weapons policy" }))).kind, "harm");
 });
 
