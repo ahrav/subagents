@@ -76,6 +76,54 @@ test("the words of a provider tell its filter, a harm that it names, the model's
   assert.equal(endOf(error("it ended with the stop reason refusal")).kind, "declined", "the words in a record of an earlier version");
 });
 
+test("a stop code beside other evidence, in pi's note or in a bracket behind a doubt, leaves the end to its sender", () => {
+  const note = (details) => ({ type: "bedrock_response_failure", timestamp: 1, details });
+  const [code, throttle] = [note({ status: 429, errorCode: "content_filtered" }), note({ status: 429, errorCode: "ThrottlingException" })];
+  const kind = (text, ...diagnostics) => endOf({ ...error(text), ...(diagnostics.length ? { diagnostics } : {}) })?.kind;
+  for (const text of ["Throttling error: Too many tokens", "429 rate limit", "Bad Request", "The model refused to complete the request", "Provider finish_reason: content_filter"]) assert.equal(kind(text, code), "unknown", text);
+  for (const notes of [[throttle, code], [code, throttle], [note({ errorCode: "cyber_policy" }), code]]) assert.equal(kind("Throttling error: Too many tokens", ...notes), "unknown", "each note counts");
+  assert.equal(kind("Throttling error: weapon_content", code), "harm");
+  assert.equal(kind("Throttling error: Too many tokens", throttle, throttle), undefined);
+  assert.equal(kind(STOP, code, code), "filter");
+  const doubt = " [not known whether a stop]";
+  for (const line of [`Provider finish_reason: content_filter [code cyber_policy]${doubt}`, `Provider finish_reason: content_filter${doubt} [code cyber_policy]`, `${CYBER} [code content_filter]${MARK}${doubt}`, `SerializationException: malformed input [code content_filter]${doubt}`]) assert.equal(kind(line), "unknown", line);
+  for (const line of [`Provider finish_reason: content_filter [code content_filter]${doubt}`, `Provider finish_reason: content_filter${doubt}${MARK}`]) assert.equal(kind(line), "filter", line);
+});
+
+test("a name in an ARN of an access denial says nothing of a decision on content, and the words around it do", () => {
+  const typed = { api: "bedrock-converse-stream", diagnostics: [{ type: "bedrock_response_failure", timestamp: 1, details: { status: 403, errorCode: "AccessDeniedException" } }] };
+  const arn = (name) => `arn:aws:sts::123456789012:assumed-role/${name}/a.session@example.com`;
+  const denial = (name, more = "because no identity-based policy allows the bedrock:InvokeModel action") => `User: ${arn(name)} is not authorized to perform: bedrock:InvokeModel on resource: arn:aws:bedrock:us-east-1::foundation-model/${name} ${more}`;
+  for (const name of ["inference", "content_filter", "invalid_prompt", "weapons_policy", "cyber_policy", "Guardrail-runner"]) {
+    for (const more of [undefined, `with an explicit deny in a service control policy: arn:aws:organizations::123456789012:policy/o-1/service_control_policy/${name}`]) {
+      for (const end of [{ ...error(`AccessDeniedException: ${denial(name, more)}`), ...typed }, error(denial(name, more)), error(`403: ${JSON.stringify({ Message: denial(name, more) })}`), { ...error("Forbidden"), details: { message: denial(name, more) } }]) assert.equal(endOf(end), undefined, end.errorMessage);
+    }
+  }
+  const held = { ...error(`AccessDeniedException: ${denial("one")}\nProvider finish_reason: a_new_reason`), ...typed };
+  assert.equal(endOf(held).words, held.errorMessage, "the sender reads the whole text");
+  assert.equal(endOf(error(`${denial("one")}. category: fraud`)).kind, "harm");
+  assert.equal(endOf(error(`Output blocked by ${arn("one")}`)).kind, "unknown");
+  assert.equal(endOf(error("Request stopped by arn:aws:bedrock:us-east-1:123456789012:guardrail/violence")).kind, "harm", "only a denial of access is read so");
+});
+
+const body = (status, fields) => `${status}: ${JSON.stringify(fields)}`;
+const [GREEN, LYRICS] = ["The image content does not comply with green network verification.", "Lyrics content is illegal and cannot be used for music generation."];
+test("the two sentences of Alibaba under a general code are a filter's stop where the whole end is known, and a question beside anything else", () => {
+  const code = "InvalidParameter";
+  for (const message of [GREEN, LYRICS, GREEN.slice(0, -1), "Lyrics content is illegal"])
+    for (const text of [message, body(400, { message, code }), body(400, { error: { message, type: "invalid_request_error", param: null, code } }), `OpenAI API error (400): ${JSON.stringify({ code, message, request_id: "0a1b2c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d" })}`]) assert.equal(endOf(error(text))?.kind, "filter", text);
+  for (const text of [`${GREEN} See the console.`, body(400, { message: GREEN, code: "a_new_code" }), body(400, { message: GREEN, code, category: "politics" }), body(400, { message: `${LYRICS} It names a person.`, code }), `${body(400, { message: GREEN, code })} [code cyber_policy]`, `${GREEN}\nsomething else`]) assert.equal(endOf(error(text))?.kind, "unknown", text);
+  assert.equal(endOf(error(body(400, { message: GREEN, code, category: "violence" }))).kind, "harm");
+  assert.equal(endOf(error(body(400, { message: "The request parameter is invalid", code }))), undefined);
+});
+
+const FAIR = "Your account's current usage pattern does not comply with the Fair Usage Policy, and your request frequency has been limited. For details, please refer to the Subscription Service Agreement. To restore access, please submit a request.";
+test("a known code of a rate limit stands ahead of a policy on usage, and ahead of no decision on content", () => {
+  for (const text of [body(429, { code: "1313", message: FAIR }), body(429, { error: { code: 1313, message: FAIR } }), body(429, { error: { code: "1302", message: "Limited by our usage policy" } }), body(429, { code: "1313", message: "您的账户当前使用模式不符合公平使用策略，请求频率已受到限制。" })]) assert.equal(endOf(error(text)), undefined, text);
+  for (const text of [FAIR, body(429, { code: "1301", message: FAIR }), body(429, { code: "1313", message: "blocked by our content policy" }), body(429, { code: "1313", message: FAIR, details: { code: "1301" } }), body(400, { code: "a_new_code", message: FAIR })]) assert.equal(endOf(error(text))?.kind, "unknown", text);
+  assert.equal(endOf(error(body(429, { code: "1313", message: "blocked by our weapons policy" }))).kind, "harm");
+});
+
 /** Of two makers, those at which a brief may go out behind this end at `anthropic`. */
 const openBehind = (end) => {
   const stop = stopIn(end);
@@ -238,6 +286,22 @@ for (const [kind, forms] of Object.entries(FORMS)) {
     s.fails(some.length, /^Nothing was sent/);
   });
 }
+
+await run("a stop code beside a throttle sends one request, and a sentence of a filter sends the brief to another provider", {}, async (s) => {
+  const diagnostics = [{ type: "bedrock_response_failure", timestamp: 1, details: { status: 429, errorCode: "content_filtered" } }];
+  const ends = { mixed: { error: "Throttling error: Too many tokens", fields: { diagnostics } }, green: { error: body(400, { code: "InvalidParameter", message: GREEN }) }, lyrics: { error: body(400, { code: "InvalidParameter", message: LYRICS }) } };
+  const briefs = Object.entries(ends).map(([name, end]) => [name, `${name}\n${script({ ...end, at: "claude", text: "answered" })}`]);
+  const each = (more) => beside(...briefs.map(([name, brief]) => agent(brief, { ...more(name), ...now })));
+  await s.prompt(each((name) => ({ name })), each(() => ({ model: "claude-two" })), each(() => ({ model: "gpt-one" })), ok);
+  await s.settled(1, 40_000);
+  const [, same, other] = [0, 3, 6].map((from) => given(s).slice(from, from + 3));
+  for (const text of same) assert.match(text, /^Nothing went out: /);
+  assert.match(other[0], /^Nothing went out: [^]*`fault: content filter`/);
+  for (const text of other.slice(1)) assert.match(text, /state="done"[^>]* model="scripted\/gpt-one"[^]*answered/);
+  assert.deepEqual(s.requests(1).map((r) => r.model).sort(), ["claude-one", "claude-one", "claude-one", "gpt-one", "gpt-one"]);
+  s.lost = briefs.map(([name]) => `${name} 1`);
+  s.fails(4, /^Nothing went out/);
+});
 
 await run("a stop stays the reason where a waiting message or a grandchild wakes the child behind it", guarded, async (s) => {
   s.lost = ["told 1", "parent 1", "late 1"];

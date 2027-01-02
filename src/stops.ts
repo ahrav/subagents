@@ -1,5 +1,5 @@
 import { type AssistantMessage, isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
-import { CODES, DECLINES, ECHO, JUDGED, LINES, MARKERS, UNTOLD } from "./known-stops.ts";
+import { CODES, DECLINES, ECHO, JUDGED, LIMITS, LINES, MARKERS, SENTENCES, UNTOLD } from "./known-stops.ts";
 import { familyOf, isRouter } from "./models.ts";
 
 /** What pi reports about the end of an answer. */
@@ -30,7 +30,10 @@ const CODE = `\\b(?:${CODES.join("|")})\\b`;
 const DOUBTED = " [not known whether a stop]";
 /** What extensions write behind a provider's words. */
 const ENDINGS = new RegExp(`(?: \\[(?:Stopped by the provider for the request's content|not known whether a stop|spent|cut|code ${CODE})\\]| \\(transient error; please retry your request\\))+$`);
-const bare = (line: string): string => line.replace(/^[ \t\r]+|(?<![ \t\r])[ \t\r]+$/g, "").replace(ENDINGS, "");
+const trimmed = (line: string): string => line.replace(/^[ \t\r]+|(?<![ \t\r])[ \t\r]+$/g, "");
+const bare = (line: string): string => trimmed(line).replace(ENDINGS, "");
+/** A line without what an extension doubted behind it. A code in a bracket stays, since it can contradict the line. */
+const undoubted = (line: string): string => trimmed(line).replace(ENDINGS, (ending) => (ending.match(new RegExp(` \\[code ${CODE}\\]`, "g")) ?? []).join(""));
 const spoken = (line: string): string => bare(line).replace(/\.$/, "").toLowerCase();
 const [KNOWN, DECLINED] = [new Set(LINES), new Set(DECLINES.map(spoken))];
 
@@ -71,13 +74,21 @@ const SAID = new RegExp(
   [
     "stopped by the provider", "content.{0,3}filter", "(?:output|input|prompt|content|response|generation)s? (?:(?:was|were|is|has been) )?(?:blocked|filtered|flagged)", "invalid_prompt", "limited access to this content", "(?<![a-z])(?:usage|acceptable use|user|content|cyber|bio|safety|misalignment|responsible ai)[ _-]{0,3}(?:management )?polic",
     `${HARM}\\w*[ _-](?:polic|content)`, `(?:^|\\n)[^a-z\\n]*${HARM}[a-z]*[^a-z\\n]*(?:$|\\n)`,
-    "safeguards? flagged", "\\bflagged (?:for|as|by)\\b", "requires moderation", "considered (?:a )?high[ -]risk", "community standards", "(?<![a-z-])(?:unsafe|sensitive|harmful|inappropriate)(?: or \\w+)? content", "content exists risk", "new_sensitive", "safety (?:reasons|system)",
+    "green network verification", "lyrics content is illegal", "safeguards? flagged", "\\bflagged (?:for|as|by)\\b", "requires moderation", "considered (?:a )?high[ -]risk", "community standards", "(?<![a-z-])(?:unsafe|sensitive|harmful|inappropriate)(?: or \\w+)? content", "content exists risk", "new_sensitive", "safety (?:reasons|system)",
     "guardrail", "model[ _-]*armor", "refused to complete the request", "conversation cannot be continued", "cannot help with this", "not able to help with this topic", "request was declined", "high-risk cyber",
   ].join("|"),
   "i",
 );
 
 const JUDGE = /guardrails?(?!_)|model[ -]?armor|content[ -]filter\w*|(?<![\w-])(?:[a-z-]+ )?polic(?:y|ies)(?!\w)/gi;
+
+/** What `LIMITS` stands ahead of: the policy on how an account is used. A policy on content keeps its weight. */
+const USAGE = /(?<![a-z])(?:usage|use|user)[ _-]polic(?:y|ies)(?!\w)/gi;
+
+/** `DENIAL` is the sentence in which IAM denies an action. The names of roles and resources in it are the user's own, so they tell nothing of a decision on content. */
+const DENIAL = /\bUser: arn:aws[^\s"]* is not authorized to perform: [^\n"]*/g;
+const ARN = /\barn:aws[\w-]*:[\w-]*:[\w-]*:\w*:[\w+=,.@:/*-]+/g;
+const unnamed = (text: string): string => text.replace(DENIAL, (sentence) => sentence.replace(ARN, "arn"));
 
 /** The fields of an answer that are read here or say nothing of its end. */
 const FIELDS = ["role", "content", "api", "provider", "model", "responseModel", "responseId", "providerThinkingLevel", "thinkingLevel", "usage", "stopReason", "rawStopReason", "errorMessage", "diagnostics", "endTurn", "timestamp", "durationMs"];
@@ -90,54 +101,78 @@ const FAILURE = new RegExp(`^\\{"type":"bedrock_response_failure","timestamp":\\
 /** `OPERATES` recognizes exception types that identify service, access, or signing failures. */
 const OPERATES = new RegExp(`^(?!(?:validation|modelerror|modelstreamerror)exception)(?:(?!${DECIDES})[\\w ])+$`, "i");
 const BODY = /^(?:(?:[\w-]+ ){1,2}API error )?(?:\(?\d{3}\)?:? )?(\{.*)$/s;
+const ID = /^(?:[a-z]+-)?[\da-f-]+$/i;
+/** Whether a line is one of `SENTENCES`, alone or as the message of a body whose other fields say no more than an ordinary fault. */
+function isSentence(line: string): boolean {
+  const whole = bare(line);
+  const known = (text: unknown): boolean => SENTENCES.some((sentence) => sentence.test(String(text)));
+  const fits = (value: unknown, key: string): boolean => {
+    if (value !== null && typeof value === "object") return ["", "error"].includes(key) && Object.entries(value).every(([name, one]) => fits(one, name));
+    if (key === "message") return known(value);
+    if (["id", "request_id", "requestId"].includes(key)) return ID.test(String(value));
+    return ["code", "type", "param", "status", "statusCode"].includes(key) && (value === null || value === "" || isFault(String(value)));
+  };
+  try {
+    const body = BODY.exec(whole)?.[1];
+    return body === undefined ? known(whole) : /"message"/.test(body) && fits(JSON.parse(body), "");
+  } catch {
+    return false;
+  }
+}
 const textOf = (value: unknown): string => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value));
 
 const typeIn = (text: string, api?: string): string => (/^(\w+Exception|Throttling(?: error)?|Internal server error|Service unavailable): /.exec(text) ?? (api === "bedrock-converse-stream" ? /^([A-Z][a-z0-9]+[A-Z]\w*): /.exec(text) : null))?.[1] ?? "";
 
 /** `own` preserves provider lines separately because an extension can emit `ECHO` for any stop reason. */
-function evidenceIn({ rawStopReason, errorMessage, diagnostics = [], ...rest }: Ended): { raw: string; text: string; lines: string[]; own: string[]; codes: string[]; fields: string[]; body: string; operates: boolean } {
+function evidenceIn({ rawStopReason, errorMessage, diagnostics = [], ...rest }: Ended): { raw: string; words: string; text: string; lines: string[]; own: string[]; codes: string[]; fields: string[]; body: string; operates: boolean } {
   const raw = textOf(rawStopReason);
   const notes = (Array.isArray(diagnostics) ? diagnostics : [{ diagnostics }]).map((note) => `${JSON.stringify(note)}`);
   const under = notes.flatMap((note) => NOTE.exec(note)?.[1] ?? []).map((text) => String(JSON.parse(text)));
   const others = Object.entries(rest).filter(([key, value]) => !FIELDS.includes(key) && value !== undefined).map(([key, value]) => JSON.stringify({ [key]: value }));
-  const lines = [textOf(errorMessage), ...under].join("\n").split("\n").filter((line) => /[^ \t\r]/.test(line)).map((line) => (line.includes(DOUBTED) ? bare(line) : line));
+  const lines = [textOf(errorMessage), ...under].join("\n").split("\n").filter((line) => /[^ \t\r]/.test(line)).map((line) => (line.includes(DOUBTED) ? undoubted(line) : line));
   const own = lines.filter((line) => bare(line) !== ECHO);
   // When `raw` is empty and both `under` and `own` contain lines, provider text takes precedence over the extension's `ECHO`.
   const read = raw === "" && under.length && own.length ? own : lines;
-  const text = read.join("\n").trim();
+  const text = unnamed(read.join("\n")).trim();
   const body = BODY.exec(bare(text))?.[1] ?? "";
-  const [, code, type = typeIn(text, rest.api)] = notes.map((note) => FAILURE.exec(note)).find((found) => found !== null) ?? [];
-  const clean = (field: string): string => field.replace(CLEARED, "").replace(/(?<=finish|stop|block)Reason/g, "_reason");
+  // Each note counts: a stop code in a later one can contradict the first.
+  const failures = notes.map((note) => FAILURE.exec(note)).filter((found) => found !== null);
+  const types = failures.flatMap(([, , type]) => type ?? []);
+  const clean = (field: string): string => unnamed(field).replace(CLEARED, "").replace(/(?<=finish|stop|block)Reason/g, "_reason");
   return {
     raw,
+    words: (read === own ? own.join("\n") : textOf(errorMessage)).trim(),
     text,
     lines: read,
     own,
-    codes: code === undefined ? [] : [code],
+    codes: failures.flatMap(([, code]) => code ?? []),
     fields: [...others, ...notes.filter((note) => !NOTE.test(note) && !FAILURE.test(note))].map(clean),
     body: clean(body),
-    operates: OPERATES.test(type) && !/ \[(?:Stopped by|code )/.test(text),
+    operates: (types.length ? types : [typeIn(text, rest.api)]).every((type) => OPERATES.test(type)) && !/ \[(?:Stopped by|code )/.test(text),
   };
 }
 
 /** Whether each line and each field is known whole, and one code stands in all of them, also in a bracket behind a line. */
 function isFilter({ raw, lines, own, codes, fields, operates }: ReturnType<typeof evidenceIn>): boolean {
   const written = raw === "" ? lines.map((line) => line.replace(ECHO, "")) : [raw, ...lines];
-  const names = new Set([...codes, ...written.flatMap((line) => line.match(new RegExp(CODE, "g")) ?? [])]);
-  return !operates && names.size === 1 && (raw === "" ? codes.length + own.length > 0 : CODES.includes(raw)) && fields.length === 0 && own.every((line) => KNOWN.has(bare(line)));
+  const names = new Set([...codes, ...written.flatMap((line) => [...(line.match(new RegExp(CODE, "g")) ?? []), ...(isSentence(line) ? ["content_filter"] : [])])]);
+  return !operates && names.size === 1 && (raw === "" ? codes.length + own.length > 0 : CODES.includes(raw)) && fields.length === 0 && own.every((line) => KNOWN.has(bare(line)) || isSentence(line));
 }
 
 /** Whether anything speaks of a stop, or gives a reason, a category or a code that nobody knows. */
-function speaks({ raw, text, lines, fields, body, operates }: ReturnType<typeof evidenceIn>, message: Ended): boolean {
+function speaks({ raw, text, lines, codes, fields, body, operates }: ReturnType<typeof evidenceIn>, message: Ended): boolean {
   const has = (words: RegExp, usual: (one: string) => boolean, where: string[]): boolean => where.some((one) => [...one.matchAll(words)].some(([, said = ""]) => !usual(said)));
   // A throttle, an outage and a lost connection stay one, whatever code their carrier gives them, save for one that names a harm.
   const passes = isRetryableAssistantError({ stopReason: "error", errorMessage: text } as AssistantMessage);
   // A numeric code alone gives no failure category. For numeric codes outside `JUDGES`, `usual` accepts `text` whose letters, if any, are all Latin even when `passes` is false.
   const usual = (code: string): boolean => isFault(code) || (!JUDGES.test(code) && (passes || (/^\d+$/.test(code) && !FOREIGN.test(text))));
+  const limited = [body, ...fields].some((where) => [...where.matchAll(CODED)].some(([, code = ""]) => LIMITS.includes(code.trim())));
+  const ruled = NAMES_HARM.test(text) ? text : [...(operates ? [JUDGE] : []), ...(limited ? [USAGE] : [])].reduce((rest, words) => rest.replace(words, " "), text);
   return (
-    !isPlain(raw) || has(REASON, isPlain, [text, body, ...fields]) || has(CATEGORY, isFault, [text, ...fields]) || has(CODED, usual, fields) ||
+    // A stop code in pi's note that is not the whole evidence contradicts the rest of it.
+    codes.length > 0 || !isPlain(raw) || has(REASON, isPlain, [text, body, ...fields]) || has(CATEGORY, isFault, [text, ...fields]) || has(CODED, usual, fields) ||
     has(CODED, (code) => !isRuling(code) && (passes || !FOREIGN.test(code)), [body]) ||
-    SAID.test(operates && !NAMES_HARM.test(text) ? text.replace(JUDGE, " ") : text) || QUOTED_HARM.test(body) || fields.some((field) => SAID.test(field) || QUOTED_HARM.test(field)) || lines.some((line) => UNTOLD.includes(bare(line))) ||
+    SAID.test(ruled) || QUOTED_HARM.test(body) || fields.some((field) => SAID.test(field) || QUOTED_HARM.test(field)) || lines.some((line) => UNTOLD.includes(bare(line))) ||
     // Of one provider a 400 without a body says that the context is full, and pi knows it.
     (lines.length > 0 && lines.every((line) => BARE.test(bare(line))) && !isContextOverflow(message as AssistantMessage))
   );
@@ -150,13 +185,13 @@ function speaks({ raw, text, lines, fields, body, operates }: ReturnType<typeof 
 export function endOf(message: Ended): { kind: Kind; words: string; rawStopReason?: string } | undefined {
   if (message.stopReason !== "error") return undefined;
   const found = evidenceIn(message);
-  const { raw, text, lines, own, fields } = found;
+  const { raw, text, lines, codes, fields } = found;
   let kind: Kind = "unknown";
   if (isFilter(found)) kind = "filter";
   else if (!speaks(found, message)) return undefined;
   else if (NAMES_HARM.test([text.replace(CLEARED, ""), ...fields, raw].join("\n"))) kind = "harm";
-  else if (fields.length === 0 && (raw === "refusal" || isPlain(raw)) && lines.every((line) => DECLINED.has(spoken(line)))) kind = "declined";
-  const words = (lines === own ? text : textOf(message.errorMessage).trim()) || (raw === "" ? fields.join(" ") : `it ended with the stop reason ${raw}`);
+  else if (fields.length + codes.length === 0 && (raw === "refusal" || isPlain(raw)) && lines.every((line) => DECLINED.has(spoken(line)))) kind = "declined";
+  const words = found.words || (raw === "" ? [...fields, ...codes].join(" ") : `it ended with the stop reason ${raw}`);
   return { kind, words, ...(raw === "" ? {} : { rawStopReason: raw }) };
 }
 
