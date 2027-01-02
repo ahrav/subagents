@@ -125,7 +125,10 @@ The design follows a review of how subagent tools were used across a large set o
     can take a name.
 28. The first line of a new child's session file names the file of the session that
     started it, where that session has one. Without that the newest file can pass for
-    the user's own session.
+    the user's own session. A session that keeps no file names a private one, in the folder
+    that goes with it. That has its records of children and of what was said of their ends,
+    and nothing of the conversation. So its children know of a stop as those of any session
+    do, also of one that came behind their start.
 29. Text of a child, a provider or a command opens and closes no tag of a result or a
     wait in what a model reads: the first sign of each imitation is written as `&lt;`.
     Facts in the head of a tag are escaped too, since a model wrote the name and the
@@ -223,7 +226,9 @@ The design follows a review of how subagent tools were used across a large set o
     something in its record. In the child itself a harm and an end that nobody can name hold
     the record back from every model, and a filter's stop holds it back from its own
     provider, in each later pass too. A child begins each pass with the stops that its
-    parent has on record, and a reload in the child keeps them. The child asks right ahead
+    parent has on record, and a reload in the child keeps them. Where one process of a child
+    gets another session, the stops go with the session that had them, its forks, and each
+    session with a part of the same history. Any other session begins without them. The child asks right ahead
     of each request whether one of them holds it back, whatever asks for it: a notice, a
     message in line, a new try of pi, a summary of a full context or of a branch, a request
     that keeps the cache warm, or an extension. A router, which pi asks for a model at each
@@ -266,8 +271,6 @@ counted. `content` and `block` alone report no decision: `unsupported_content` s
 
 - A child that answered a brief whole goes on at its provider, also where that provider stopped the same brief in another
   child later.
-- A session that keeps no file hands its stops to no child, so a child of its child can send a brief again that was stopped
-  above it.
 - A record of an earlier version names no stop that an answer followed in the same pass, so a harm that was named there
   closes nothing.
 - pi repeats a failed summary by itself where it takes the fault for a passing one. The parent ends the pass while pi waits

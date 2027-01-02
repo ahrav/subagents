@@ -492,6 +492,35 @@ await test("the sender's word on one end of a child leaves the end of another fo
   await s.stop();
 });
 
+await test("a child of a session without a file keeps to what was stopped above it, also while it is at work, and the private file goes with the session", { timeout: 90_000 }, async (t) => {
+  const s = Session.start({ args: ["--no-session"], roles: LEAD });
+  t.after(() => s.child.kill("SIGKILL"));
+  const [filter, harm, late, open] = [STOP, HARM, UNNAMED, UNNAMED].map((text, i) => `${i}\n${barred(text)}`);
+  const go = call("bash", { command: "until [ -e go ]; do sleep 0.05; done" });
+  const asks = (brief, model) => agent(brief, { ...(model ? { model } : {}), ...now });
+  await s.prompt(agent(script(go, asks(late, "gpt-one"), asks(open, "gpt-one"), { text: "told" }), { name: "early", subagent_type: "lead" }), agent(filter, { name: "kid", ...now }), agent(harm, { name: "named", ...now }), agent(late, { name: "late", ...now }), agent(open, { name: "said", ...now }), agent(`fault: content filter\n${open}`, now), ok);
+  await until(() => s.results("Agent").length === 6, "the stops");
+  fs.writeFileSync(path.join(s.cwd, "go"), "");
+  await until(() => s.notices().join("").includes("told"), "the child that began ahead of the stops");
+  await s.prompt(agent(script(asks(filter, "claude-two"), asks(filter), asks(harm, "gpt-one"), { text: "done" }), { subagent_type: "lead", ...now }), ok);
+  await until(() => s.results("Agent").length === 7, "the child that began behind them");
+  s.lost = ["kid 1", "named 1", "late 1", "said 1"];
+  const below = s.requests(1).map((r) => r.last).filter((text) => /^Nothing went out|<subagent /.test(text));
+  assert.equal(below.length, 5);
+  assert.match(below[0], /^Nothing went out: the provider stopped this same brief in "late" [^]*`fault: content filter`/);
+  assert.match(below[1], /state="done"[^>]* model="scripted\/gpt-one"[^]*answered/, "what the sender said above counts below");
+  assert.match(below[2], /^Nothing went out: the provider stopped this same brief in "kid"/);
+  assert.match(below[3], /state="done"[^>]* model="scripted\/gpt-one"[^]*answered/);
+  assert.match(below[4], /^Nothing went out: the provider stopped this same brief in "named" [^]*The provider names a harm/);
+  const dir = path.dirname(/Session: (.+\.jsonl)/.exec(s.results("Agent").map((r) => r.text).join("\n"))[1]);
+  const [file] = fs.readdirSync(dir).filter((name) => name.startsWith("records-"));
+  assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
+  assert.deepEqual(new Set(fs.readFileSync(path.join(dir, file), "utf8").trim().split("\n").map((line) => JSON.parse(line)).map((r) => r.customType ?? r.type)), new Set(["session", "subagents", "subagents-answer"]), "nothing of the conversation");
+  s.fails(3, /^Nothing went out/);
+  await s.stop();
+  assert.ok(!fs.existsSync(dir), "the folder is gone");
+});
+
 await test("a session reads the stops of one above it that holds more records than a call takes arguments", { timeout: 90_000 }, async (t) => {
   let s = Session.start();
   t.after(() => s.child.kill("SIGKILL"));
