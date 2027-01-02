@@ -56,15 +56,18 @@ const HOST = /^(?:accounts\/[^/]+\/(?:models|routers)\/|~)/;
 /** Makers that `familyOf` does not tell by the name of a model. */
 const MAKERS: ReadonlyArray<[RegExp, string]> = [
   [/minimax/, "minimax"],
-  [/nemotron/, "nvidia"],
+  [/^nvidia[/.]|nemotron/, "nvidia"],
   [/magistral|ministral|voxtral/, "mistral"],
 ];
 
-/** Who made a model, for the one question whether two models have the same maker. Records keep the names of `familyOf`, so those stay as they are. */
+/** Who made a model, for the question whether a check runs at its author's maker. Records name a provider by `familyOf`, so those names stay as they are. */
 export function makerOf(model: Pick<AnyModel, "id">): string {
   const id = model.id.toLowerCase().replace(HOST, "");
   return MAKERS.find(([pattern]) => pattern.test(id))?.[1] ?? familyOf({ id });
 }
+
+/** Whether one of `names` is the family of a model or its maker. */
+export const isOf = (model: Pick<AnyModel, "id">, names: ReadonlySet<string>): boolean => names.has(familyOf(model)) || names.has(makerOf(model));
 
 export const isRouter = ({ api }: { api?: string }): boolean => api === "pi-virtual";
 
@@ -76,7 +79,7 @@ export const isRouter = ({ api }: { api?: string }): boolean => api === "pi-virt
 export function orderApart(order: string | undefined, apart: readonly string[]): string {
   return (order ?? "")
     .split(/\s+/)
-    .filter((ref) => ref && !apart.includes(familyOf({ id: ref.slice(ref.indexOf("/") + 1) })))
+    .filter((ref) => ref && !isOf({ id: ref.slice(ref.indexOf("/") + 1) }, new Set(apart)))
     .join(" ");
 }
 
@@ -154,7 +157,7 @@ export function firstModel(usable: readonly AnyModel[], names: readonly string[]
     } catch {
       continue;
     }
-    if (!avoid.has(familyOf(model))) return { ...request, model };
+    if (!isOf(model, avoid)) return { ...request, model };
   }
   return undefined;
 }
