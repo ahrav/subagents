@@ -72,7 +72,7 @@ What a child writes through `bash` goes past this check, and so does a child who
   |---|---|
   | A content filter or a cyber policy, where the package knows each line of the end whole | Goes out at once to a model of another provider, and never again to one that stopped it |
   | A harm that the provider names, such as weapons or fraud, also beside a filter's code or in a field of the answer | Goes to no model |
-  | Any other end that reads as a stop, and a reason, a category or a code that nobody knows | Goes to no model until you say what the end was |
+  | Any other end that reads as a stop, a reason or a category that nobody knows, and a code that says that content was judged | Goes to no model until you say what the end was |
   | The model's own decline, in words known as one | Goes out to any model. It is no stop of a provider |
   | A throttle, an outage, a lost connection or another ordinary fault | Goes out to any model. Where pi takes the fault for a passing one, the child has tried again first |
 

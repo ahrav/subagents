@@ -26,7 +26,7 @@ The design follows a review of how subagent tools were used across a large set o
 | `roles.ts` | Role files: packaged, user, project |
 | `models.ts` | Model lookup, families, effort levels |
 | `stops.ts` | The kinds of a provider's stop, and which models each holds a brief back from |
-| `known-stops.ts` | The lines and codes by which providers name a content filter or a cyber policy, the numbers that report a decision on content, the words of a model's own decline, and the lines whose cause nobody can tell |
+| `known-stops.ts` | The lines and codes by which providers name a content filter or a cyber policy, the numbers and words in a code that report a decision on content, the words of a model's own decline, and the lines whose cause nobody can tell |
 | `manager.ts` | Launch, queue, stop, resume, records |
 | `pass.ts` | One pass of one child: steering, progress, verdict |
 | `tools.ts` | Which extensions and tool names a role needs in a child |
@@ -193,14 +193,17 @@ The design follows a review of how subagent tools were used across a large set o
     validation error and a model error hand on what the model's maker said, so there the
     sentence counts. (c) A harm that is named. It closes the brief to every model. (d) The
     model's own decline, in words that are known as one. It is no stop and holds nothing
-    back. (e) Anything else is a question to the sender: words that read as a stop, a
-    reason, a category or a code that nobody knows, a 400 without a body, and a stream of
-    Bedrock that ended without a reason. Letters that are not Latin count as unknown there.
-    A number as a code says nothing by itself, so the words beside it count where their
-    letters are Latin. `known-stops.ts` has the numbers that report a decision on content
-    without its cause, and each other number that Z.ai documents is a fault. So a word that
-    the list of harms lacks leads to a question, and to no second request. The result and
-    each refusal give the next step, and none asks for other words.
+    back. (e) Anything else is a question to the sender: words that read as a stop, a reason
+    or a category that nobody knows, a 400 without a body, and a stream of Bedrock that
+    ended without a reason. Letters that are not Latin count as unknown there. A code in a
+    field or a note asks where nobody knows it. A code in the body of a provider asks only
+    where `known-stops.ts` has its number or a word of its name, since these report a
+    decision on content. One in letters that are not Latin asks too, save beside a throttle
+    or an outage. Each other code in a body is an ordinary fault, such as
+    `failed_to_download_image`, and so is one by which the check of the content failed
+    itself, such as `timeout.data_inspection`. So a word that the list of harms lacks leads
+    to a question, and to no second request. The result and each refusal give the next step,
+    and none asks for other words.
 39. An end that nobody can name holds a brief back from every model until its sender says
     what it was. An answer of another provider in the same child says nothing of it. The
     sender puts the line `fault:` ahead of the same brief. A content filter or a cyber
@@ -232,6 +235,23 @@ The design follows a review of how subagent tools were used across a large set o
 41. A record of an earlier version has the words of a stop alone, and some stops it does not
     have. Where such a child failed or was stopped, its session file tells the kind and the
     provider. Where that file is gone, the words do.
+
+## Sources of the codes
+
+The numbers and words by which a code reports a decision on content are from public lists:
+
+| Maker | Codes |
+|---|---|
+| OpenAI | `moderation_blocked`, `misalignment_policy_violation`, `image_content_policy_violation`, in the types of its [client](https://github.com/openai/openai-node) |
+| [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-filter) | `content_filter` |
+| [Z.ai](https://docs.z.ai/api-reference/api-code) | `1301` |
+| [MiniMax](https://platform.minimax.io/docs/api-reference/errorcode) | `1026`, `1027` |
+| [Alibaba Model Studio](https://www.alibabacloud.com/help/en/model-studio/error-code) | `data_inspection_failed`, `FaqRuleBlocked`, `CustomRoleBlocked` |
+| [BytePlus ModelArk](https://docs.byteplus.com/en/docs/ModelArk/1299023) | `SensitiveContentDetected`, `InputTextSensitiveContentDetected` and its kin |
+| [Volcengine Ark](https://www.volcengine.com/docs/82379/1299023) | `InputTextRiskDetection`, `InputContentBlocked` |
+
+`content` and `block` alone report none: `unsupported_content_type` speaks of a form, and [Groq](https://console.groq.com/docs/spend-limits)
+gives `blocked_api_access` at a spend limit.
 
 ## Known limits
 

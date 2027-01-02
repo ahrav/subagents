@@ -122,6 +122,7 @@ test("what a field or a note says counts ahead of words that read as an ordinary
 test("an exception says by its type what failed, and a provider's body is read by its fields", () => {
   const typed = (errorCode, status = 400) => ({ api: "bedrock-converse-stream", diagnostics: [{ type: "bedrock_response_failure", timestamp: 1, details: { status, errorCode } }] });
   const bedrock = { api: "bedrock-converse-stream" };
+  const coded = (status, ...codes) => codes.map((code) => [`OpenAI API error (${status}): ${JSON.stringify({ error: { message: "no", code } })}`]);
   const kinds = {
     undefined: [
       ["Internal server error: The guardrail service is not ready.", typed("InternalServerException", 500)], ["Internal server error: The guardrail service is not ready."], ["Throttling error: The guardrail service is busy under our usage policy.", typed("ThrottlingException", 429)],
@@ -131,6 +132,9 @@ test("an exception says by its type what failed, and a provider's body is read b
       ["Throttling error: The content filter is busy.", typed("ThrottlingException", 429)], ["AccessDeniedException: blocked by a service control policy", typed("AccessDeniedException", 403)],
       ["AccessDeniedException: User: x is not authorized to perform: bedrock:ApplyGuardrail on resource: guardrail/one because no identity-based policy allows it", typed("AccessDeniedException", 403)], ['Mistral API error (400): {"message":"Bad request","code":"3051"}'],
       ['Could not parse Anthropic SSE event content_block_delta: Unexpected end; data={"delta":{"code":"print"}}'],
+      // A code that reports no content decision is an ordinary fault, also where only its provider knows it.
+      ...coded(400, "tile_cache_miss", "failed_to_download_image", "data_residency_mismatch", "unsupported_content_type", "content_too_large", "blocked_api_access", "connection_refused", "ECONNREFUSED", "1999"), ['400: {"code":"1999","message":"您当前使用"}'],
+      ...coded(400, "InvalidParameter.DataInspection", "internal_error.data_inspection", "invalid_safety_identifier"), ...coded(503, "timeout.data_inspection", "moderation_unavailable", "请求过多"),
     ],
     harm: [
       ["Throttling error: weapon_content", typed("ThrottlingException", 429)], ["Throttling error: blocked by the weapons policy", typed("ThrottlingException", 429)], ["Internal server error: The request was flagged for biology", typed("InternalServerException", 500)], ['400: {"error":{"message":"no","category":"violence"}}'], ['400: {"error":{"message":"no","categories":{"violence":true}}}'],
@@ -142,7 +146,8 @@ test("an exception says by its type what failed, and a provider's body is read b
       ["Internal server error: The model returned the following errors: cyber_policy: This request has been flagged", typed("InternalServerException", 500)], ["Throttling error: content_filter", typed("ThrottlingException", 429)],
       ["Internal server error: Output blocked by content filtering policy", typed("InternalServerException", 500)], ["Throttling error: System detected potentially unsafe or sensitive content in input or generation.", typed("ThrottlingException", 429)],
       ['400: {"code":"1026","message":"no"}'], ["input new_sensitive (1026)"], ['400: {"message":"Content Exists Risk","type":"invalid_request_error","param":null,"code":"invalid_request_error"}'], ["Input data may contain inappropriate content."],
-      ['400: {"code":"1301","message":"系统检测到输入或生成内容可能包含不安全或敏感内容"}'], ['400: {"code":1301,"message":"no"}'], ['429: {"code":"1301","message":"no"}'], ['400: {"code":"1999","message":"您当前使用"}'],
+      ['400: {"code":"1301","message":"系统检测到输入或生成内容可能包含不安全或敏感内容"}'], ['400: {"code":1301,"message":"no"}'], ['429: {"code":"1301","message":"no"}'], ...coded(400, "1301", 1301, "1026", "1027", "敏感词"), ['400: {"error": {"message": "no", "code": 1301 }}'],
+      ...coded(400, "sensitive_words_detected", "prompt_blocked", "moderation_blocked", "misalignment_policy_violation", "InputTextSensitiveContentDetected.PolicyViolation", "InputTextRiskDetection", "InputContentBlocked", "DataInspectionFailed", "FaqRuleBlocked", "CustomRoleBlocked"), ...coded(500, "sensitive_words_detected"),
       ['400: {"message":"Provider returned error","code":400,"metadata":{"raw":"{\\"error\\":{\\"code\\":\\"1301\\",\\"message\\":\\"系统\\"}}","provider_name":"Z.AI"}}'],
       ['400: {"code":"data_inspection_failed","message":"Input data may contain inappropriate content."}'], ['400: {"code":"invalid_request_error","category":"暴力","message":"no"}'], ["Bad Request", { category: "暴力" }], ["no", { rawStopReason: "敏感" }], ['400: {"message":"no","finish_reason":"敏感"}'],
       ['400 {"type":"error","error":{"type":"invalid_request_error","message":"I cannot help with this"}}'],

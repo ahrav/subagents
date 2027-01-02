@@ -48,7 +48,7 @@ await run("a summary that a provider stopped goes out once, and the pass and eac
   assert.match(results.findLast((text) => text.includes(`name="later"`)), /state="failed"[^]*the provider stopped a summary of its session: /);
   for (const name of Object.keys(kids)) {
     const first = results.find((text) => text.includes(`name="${name}"`));
-    if (stopped.includes(name)) assert.match(first, new RegExp(`state="failed"[^]*It failed: the provider stopped a summary of its session: [^]*${steps[name].source}`), name);
+    if (stopped.includes(name)) assert.match(first, new RegExp(`state="failed"[^]*It failed: the provider stopped a summary of its session: [^]*${steps[name].source}${name === "overflow" ? "" : "[^]*Its last words:\\s+answered at length"}`), name);
     else assert.match(first, /state="done"[^]*answered/, name);
   }
 });

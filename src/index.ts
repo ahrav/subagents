@@ -274,9 +274,9 @@ export default function subagents(pi: ExtensionAPI): void {
    * filter's stop from those of its own provider. A print run of the user's own asks for the provider of its model alone.
    */
   const held = ({ mode, model }: ExtensionContext): Stop | undefined => {
-    const maker = model && familyOf(model);
-    if (maker === undefined || (level === 0 && mode !== "print" && mode !== "json")) return undefined;
-    return level > 0 ? holding(stops, makerFor(model!, stops)) : holding(stops.filter(({ by }) => by === maker), maker);
+    if (!model || (level === 0 && mode !== "print" && mode !== "json")) return undefined;
+    const maker = level > 0 ? makerFor(model, stops) : familyOf(model);
+    return holding(level > 0 ? stops : stops.filter(({ by }) => by === maker), maker);
   };
   const stopped = (ctx: ExtensionContext): boolean => (level > 0 && unanswered) || held(ctx) !== undefined;
   const heard = (message: Ended): boolean => {

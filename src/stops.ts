@@ -1,5 +1,5 @@
 import { type AssistantMessage, isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
-import { CODES, DECLINES, ECHO, JUDGED, LINES, UNTOLD } from "./known-stops.ts";
+import { CODES, DECLINES, ECHO, JUDGED, LINES, MARKERS, UNTOLD } from "./known-stops.ts";
 import { familyOf, isRouter } from "./models.ts";
 
 /** What pi reports about the end of an answer. */
@@ -60,6 +60,10 @@ const FAULT = new RegExp(
 );
 const isFault = (code: string): boolean => FAULT.test(code);
 const FOREIGN = /(?!\p{Script=Latin})\p{L}/u;
+const MARKED = new RegExp(`${HARM}|${MARKERS.join("|")}`, "i");
+/** Provider codes such as `timeout.data_inspection` carry a content-check marker even when the check fails. */
+const BROKEN = /tim(?:e|ed)[\W_]?out|unavailable|overload|busy|internal|throttl|rate[\W_]?limit|quota|invalid|unsupported|missing|not[\W_]?(?:found|ready)/i;
+const isRuling = (code: string): boolean => JUDGED.includes(code.trim()) || (MARKED.test(code) && !BROKEN.test(code));
 /** An exception's name with no cause behind it, and a 400 without a body. Any other status says what went wrong. */
 const BARE = /^(?:error\W*)?(?:validation ?(?:error|exception)|model ?(?:stream)? ?error(?:exception)?)(?:\W*unknown ?error)?(?:\W*4(?:00|22|24))?(?:\W*status code \(no body\))?\W*$|(?<!\d)400 status code \(no body\)\W*$/i;
 /** The sentences and codes in which a provider says that it stopped a request. */
@@ -80,7 +84,7 @@ const FIELDS = ["role", "content", "api", "provider", "model", "responseModel", 
 /** The note in which an extension keeps the text that it wrote its own over. */
 const NOTE = /^\{"type":"model-fallback",(?:"timestamp":\d+,)?"error":\{"message":("(?:[^"\\]|\\.)*")\}\}$/;
 /** `DECIDES` matches content-decision markers within exception type names. */
-const DECIDES = `(?:${HARM}|content|filter|guardrail|moderat|safety|cyber|refus|block)`;
+const DECIDES = `(?:${HARM}|${MARKERS.join("|")}|content|filter|refus|block)`;
 /** In pi's Bedrock failure notes, `FAILURE` captures stop codes in group 1 and exception types in group 2. A `DECIDES` match disqualifies an exception type from group 2. */
 const FAILURE = new RegExp(`^\\{"type":"bedrock_response_failure","timestamp":\\d+,"details":\\{(?:"status":\\d+)?,?(?:"errorCode":"(?:(${CODE})|((?:(?!${DECIDES})\\w)+Exception))")?,?(?:"requestId":"[\\w-]+")?\\}\\}$`, "i");
 /** `OPERATES` recognizes exception types that identify service, access, or signing failures. */
@@ -131,7 +135,8 @@ function speaks({ raw, text, lines, fields, body, operates }: ReturnType<typeof 
   // A numeric code alone gives no failure category. For numeric codes outside `JUDGES`, `usual` accepts `text` whose letters, if any, are all Latin even when `passes` is false.
   const usual = (code: string): boolean => isFault(code) || (!JUDGES.test(code) && (passes || (/^\d+$/.test(code) && !FOREIGN.test(text))));
   return (
-    !isPlain(raw) || has(REASON, isPlain, [text, body, ...fields]) || has(CATEGORY, isFault, [text, ...fields]) || has(CODED, usual, [body, ...fields]) ||
+    !isPlain(raw) || has(REASON, isPlain, [text, body, ...fields]) || has(CATEGORY, isFault, [text, ...fields]) || has(CODED, usual, fields) ||
+    has(CODED, (code) => !isRuling(code) && (passes || !FOREIGN.test(code)), [body]) ||
     SAID.test(operates && !NAMES_HARM.test(text) ? text.replace(JUDGE, " ") : text) || QUOTED_HARM.test(body) || fields.some((field) => SAID.test(field) || QUOTED_HARM.test(field)) || lines.some((line) => UNTOLD.includes(bare(line))) ||
     // Of one provider a 400 without a body says that the context is full, and pi knows it.
     (lines.length > 0 && lines.every((line) => BARE.test(bare(line))) && !isContextOverflow(message as AssistantMessage))
